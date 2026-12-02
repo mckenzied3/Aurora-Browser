@@ -7,6 +7,12 @@ importScripts('/controller/controller.sw.js');
 const SCRAMJET_PREFIX = '/~/sj/';
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
 const BLOCKING_RESPONSE_HEADERS = [
+    // Scramjet 交给我们的 body 已经是解压后的明文，但 content-encoding 头
+    // 会被原样保留。浏览器看到 `content-encoding: br` 就会拿明文再做一次
+    // brotli 解压，直接失败 —— Turnstile 的 XHR 报错、部分站点的 POST
+    // 响应解析不了都是这个原因。content-length 同理必须删掉。
+    'content-encoding',
+    'content-length',
     'x-frame-options',
     'content-security-policy',
     'content-security-policy-report-only',
