@@ -174,6 +174,7 @@ function harness(options = {}) {
     'loadBookmarks', 'refreshHistoryCache', 'ensureAuthenticated', 'refreshNewTabPages',
     'clearTabSleepTimer', 'tabHasActiveMedia', 'sleepTab', 'wakeTab', 'toggleTabSleep', 'scheduleBackgroundTabSleep',
     'refreshBackgroundTabSleepTimers', 'updatePrivateNetworkProxyControl', 'togglePrivateNetworkProxy', 'setTabSleepMinutes',
+    'applySecureFieldFallback',
     'normalizeOutboundProxyState', 'setOutboundProxyStatus', 'collectOutboundProxyForm',
     'fillOutboundProxyForm', 'updateOutboundProxyControls', 'persistOutboundProxy',
     'toggleOutboundProxy', 'testOutboundProxy',

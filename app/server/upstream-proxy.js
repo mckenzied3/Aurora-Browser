@@ -29,6 +29,8 @@ const FAILURE_POLICIES = new Set(['fail', 'direct']);
 const DEFAULT_TIMEOUT_MS = 15000;
 const MAX_HEAD_BYTES = 16 * 1024;
 const MAX_BYPASS_ENTRIES = 200;
+// 出口策略版本：v2 起 CONNECT 默认使用域名而非 IP。
+const PROXY_POLICY_VERSION = 2;
 
 class ProxyError extends Error {
     constructor(message, code, detail) {
@@ -60,10 +62,29 @@ function normalizeConfig(raw) {
         username: String(input.username == null ? '' : input.username).slice(0, 200),
         password: String(input.password == null ? '' : input.password).slice(0, 200),
         bypass,
-        targetForm: TARGET_FORMS.has(String(input.targetForm)) ? String(input.targetForm) : 'ip',
+        targetForm: resolveTargetForm(input),
         onFailure: FAILURE_POLICIES.has(String(input.onFailure)) ? String(input.onFailure) : 'fail',
+        proxyPolicyVersion: PROXY_POLICY_VERSION,
         connectTimeoutMs: DEFAULT_TIMEOUT_MS
     };
+}
+
+/**
+ * CONNECT 里到底写域名还是写 IP。
+ *
+ * v1 默认写 IP（DNS pinning 最严格），但实测在真实代理环境下会大面积失败：
+ * 代理只看到 IP，无法按域名规则分流；被墙或被规则拒绝的 IP 在隧道建立之后
+ * 才由对端拒绝，前端看到的正是 `tls handshake eof` 这类握手期断开。
+ *
+ * v2 起默认写域名，与桌面浏览器配置代理时的行为一致；代理侧重新解析的
+ * 风险由「本地先行校验 + 例外列表 + 私有目标直连」共同兜底。
+ * 旧配置（v1 缺省）在读取时一次性迁移到 hostname，避免升级后又踩回旧坑。
+ */
+function resolveTargetForm(input) {
+    const declared = TARGET_FORMS.has(String(input.targetForm)) ? String(input.targetForm) : '';
+    const version = Number.isInteger(input.proxyPolicyVersion) ? input.proxyPolicyVersion : 1;
+    if (version < PROXY_POLICY_VERSION) return 'hostname';
+    return declared || 'hostname';
 }
 
 // 配置完整到可以真正使用
@@ -83,6 +104,7 @@ function toPublicJson(cfg) {
         hasPassword: Boolean(cfg.password),
         bypass: cfg.bypass.slice(),
         targetForm: cfg.targetForm,
+        proxyPolicyVersion: cfg.proxyPolicyVersion,
         onFailure: cfg.onFailure
     };
 }
@@ -458,6 +480,21 @@ function openSocks5Tunnel(targetHost, port, cfg) {
 }
 
 /**
+ * 计算写进 CONNECT / SOCKS5 请求里的目标。
+ *
+ * - hostname：把域名交给代理解析（v2 默认），代理可按域名规则分流，
+ *   也避免本地解析出的 IP 在代理出口不可达。
+ * - ip：只把已校验的 IP 交出去，代理无法被 DNS 污染带偏；但 IPv6 字面量
+ *   在多数 HTTP 代理上支持很差（CONNECT [::1]:443 常被直接断开），
+ *   因此 IPv6 目标自动回退成域名。
+ */
+function connectAuthority(host, targetIp, cfg) {
+    if (!cfg || cfg.targetForm !== 'ip') return host;
+    if (net.isIP(targetIp) === 6 && net.isIP(host) === 0) return host;
+    return targetIp;
+}
+
+/**
  * 统一建连入口。三条代理通道都走这里。
  * @param {string} hostname  目标域名
  * @param {number} port      目标端口
@@ -473,9 +510,7 @@ async function openTunnel(hostname, port, verifiedIp, cfg) {
         return connectDirect(targetIp, numericPort, cfg && cfg.connectTimeoutMs);
     }
 
-    // targetForm=ip 时把已校验的 IP 交给代理，代理无法再被 DNS 污染带偏；
-    // targetForm=hostname 时把域名交给代理，换来按域名规则分流的能力。
-    const authority = cfg.targetForm === 'hostname' ? host : targetIp;
+    const authority = connectAuthority(host, targetIp, cfg);
 
     try {
         if (cfg.mode === 'http') {
@@ -693,38 +728,112 @@ async function probeThroughTunnel(cfg, target) {
     });
 }
 
+/**
+ * 在隧道上真正做一次 TLS 握手。
+ *
+ * 只用 HTTP 探测无法覆盖 Scramjet 的实际路径：Epoxy 是在 Wisp 流上自己完成
+ * TLS 握手的，代理只放行 80 而拦掉 443 时，自检会显示"正常"、浏览器却报
+ * `tls handshake eof`。这里把 443 也算进自检。
+ */
+async function probeTlsThroughTunnel(cfg, target) {
+    const startedAt = Date.now();
+    const socket = await openTunnel(target.hostname, target.port, null, cfg);
+    return await new Promise((resolve, reject) => {
+        let settled = false;
+        const finish = (err, result) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            try { socket.destroy(); } catch { /* 忽略 */ }
+            if (err) reject(err);
+            else resolve(result);
+        };
+        const timer = setTimeout(
+            () => finish(new ProxyError('TLS 握手超时（隧道已建立但握手中断）', 'TLS_TIMEOUT', target.hostname)),
+            8000
+        );
+        socket.once('error', (err) => finish(new ProxyError(
+            `TLS 握手前连接中断：${err.code || err.message}`,
+            'TLS_EOF',
+            target.hostname
+        )));
+        const secure = tls.connect(
+            { socket, servername: target.hostname, rejectUnauthorized: true },
+            () => finish(null, { protocol: secure.getProtocol(), elapsedMs: Date.now() - startedAt })
+        );
+        secure.once('error', (err) => finish(new ProxyError(
+            `TLS 握手失败：${err.message}`,
+            err.code === 'ECONNRESET' ? 'TLS_EOF' : 'TLS_FAILED',
+            target.hostname
+        )));
+    });
+}
+
 async function testConnectivity(cfg, target) {
-    const resolvedTarget = {
+    const httpTarget = {
         hostname: (target && target.hostname) || 'cp.cloudflare.com',
         port: (target && target.port) || 80,
         path: (target && target.path) || '/'
     };
+    const tlsTarget = { hostname: httpTarget.hostname, port: 443 };
+
     if (!isUsable(cfg)) {
         return { ok: false, code: 'PROXY_DISABLED', message: '上游代理未启用或地址不完整' };
     }
     let via = 'direct';
-    if (!shouldBypass(resolvedTarget.hostname, null, cfg)) {
+    if (!shouldBypass(httpTarget.hostname, null, cfg)) {
         via = cfg.mode === 'http' ? 'http' : cfg.mode;
     }
+
+    let httpResult;
     try {
-        const result = await probeThroughTunnel(cfg, resolvedTarget);
-        return {
-            ok: true,
-            code: 'OK',
-            via,
-            status: result.status,
-            elapsedMs: result.elapsedMs,
-            message: `连通，经代理访问 ${resolvedTarget.hostname} 返回 HTTP ${result.status}（${result.elapsedMs} ms）`
-        };
+        httpResult = await probeThroughTunnel(cfg, httpTarget);
     } catch (err) {
         return {
             ok: false,
             code: err && err.code ? err.code : 'PROXY_ERROR',
             via,
+            targetForm: cfg.targetForm,
             detail: err && err.detail ? err.detail : null,
             message: err && err.message ? err.message : '未知错误'
         };
     }
+
+    let tlsResult;
+    try {
+        tlsResult = await probeTlsThroughTunnel(cfg, tlsTarget);
+    } catch (err) {
+        return {
+            ok: false,
+            code: (err && err.code) || 'TLS_FAILED',
+            via,
+            targetForm: cfg.targetForm,
+            httpStatus: httpResult.status,
+            httpElapsedMs: httpResult.elapsedMs,
+            detail: err && err.detail ? err.detail : null,
+            message:
+                `隧道已建立（HTTP ${httpResult.status}），但 ${tlsTarget.hostname}:443 的 TLS 握手失败：` +
+                `${err && err.message ? err.message : '未知错误'}。` +
+                (cfg.targetForm === 'ip'
+                    ? '当前 CONNECT 使用 IP，部分代理会拒绝或无法按域名分流，建议改用「域名解析」。'
+                    : '请确认代理放行了 443 端口，且该目标在代理出口可达。')
+        };
+    }
+
+    return {
+        ok: true,
+        code: 'OK',
+        via,
+        targetForm: cfg.targetForm,
+        status: httpResult.status,
+        elapsedMs: httpResult.elapsedMs + tlsResult.elapsedMs,
+        httpStatus: httpResult.status,
+        tlsProtocol: tlsResult.protocol,
+        message:
+            `连通：HTTP ${httpResult.status}（${httpResult.elapsedMs} ms）、` +
+            `TLS ${tlsResult.protocol}（${tlsResult.elapsedMs} ms），CONNECT 使用${
+                cfg.targetForm === 'ip' ? ' IP' : '域名'}`
+    };
 }
 
 module.exports = {

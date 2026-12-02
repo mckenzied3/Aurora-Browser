@@ -1700,6 +1700,13 @@
     font-family: inherit;
     font-size: 13px;
   }
+  /* 用 text + text-security 代替 type=password：
+     Chrome 的密码管理器会扫描整页的 password 字段，把地址栏/搜索框的输入
+     误判成登录提交并弹「保存密码」，这里从根上去掉 password 语义。
+     不支持 -webkit-text-security 的内核由脚本回退为 type=password。 */
+  .secure-input {
+    -webkit-text-security: disc;
+  }
   #outboundProxyPanel[hidden] {
     display: none;
   }
@@ -2245,8 +2252,13 @@
         type="text"
         class="url-input"
         id="urlInput"
+        name="q"
+        role="searchbox"
+        enterkeyhint="go"
+        aria-label="搜索或输入网址"
         placeholder="搜索或输入网址..."
         autocomplete="off"
+        autocapitalize="off"
         spellcheck="false"
       />
       <button class="star-btn" id="starBtn" title="收藏当前页面">☆</button>
@@ -2415,7 +2427,7 @@
         <div class="settings-group">
           <div class="settings-group-title">安全与访问控制</div>
           <div class="https-row">
-            <input id="authPassInput" class="settings-input" type="password" placeholder="设置访问密码（留空保存即关闭保护）" autocomplete="new-password" spellcheck="false">
+            <input id="authPassInput" class="settings-input secure-input" type="text" data-secure placeholder="设置访问密码（留空保存即关闭保护）" autocomplete="off" name="aurora-access-pass" spellcheck="false" data-lpignore="true" data-1p-ignore data-bwignore>
             <button type="button" class="btn" id="saveAuthPassBtn">保存</button>
           </div>
           <div class="https-note" id="authPassStatus">公网暴露时建议设置访问密码。</div>
@@ -2446,9 +2458,16 @@
             </div>
             <div class="https-row">
               <input id="outboundProxyUser" class="settings-input" type="text" placeholder="用户名（可选）" autocomplete="off" spellcheck="false">
-              <input id="outboundProxyPass" class="settings-input" type="password" placeholder="密码（可选，留空则沿用已保存）" autocomplete="new-password" spellcheck="false">
+              <input id="outboundProxyPass" class="settings-input secure-input" type="text" data-secure placeholder="密码（可选，留空则沿用已保存）" autocomplete="off" name="aurora-proxy-pass" spellcheck="false" data-lpignore="true" data-1p-ignore data-bwignore>
             </div>
             <textarea id="outboundProxyBypass" class="settings-input" rows="2" placeholder="例外（不走代理），每行一条，如 *.local / 192.168.0.0/16" spellcheck="false"></textarea>
+            <div class="https-row">
+              <label class="https-note" style="flex:0 0 auto;margin:0">CONNECT 目标</label>
+              <select id="outboundProxyTargetForm" class="settings-input" aria-label="CONNECT 目标形式">
+                <option value="hostname">域名（推荐，代理可按域名分流）</option>
+                <option value="ip">IP（固定解析结果，兼容性较差）</option>
+              </select>
+            </div>
             <div class="https-row">
               <button type="button" class="btn" id="outboundProxyTestBtn">测试连接</button>
               <button type="button" class="btn btn-primary" id="outboundProxySaveBtn">保存</button>
@@ -2492,7 +2511,7 @@
       </div>
       <div class="modal-body">
         <div class="lock-desc">请输入访问密码以继续使用网页代理、书签与历史记录。</div>
-        <input type="password" class="auth-lock-input" id="authLockInput" placeholder="输入访问密码..." autocomplete="current-password" />
+        <input type="text" class="auth-lock-input secure-input" id="authLockInput" data-secure placeholder="输入访问密码..." autocomplete="off" name="aurora-unlock-pass" data-lpignore="true" data-1p-ignore data-bwignore />
         <div class="fs-err" id="authLockErr"></div>
       </div>
       <div class="modal-foot">
@@ -4151,7 +4170,7 @@ function renderNewTabPage(pane, tabId) {
             <svg class="hero-engine-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
           </button>
           <span class="hero-divider" aria-hidden="true"></span>
-          <input type="text" id="heroInput-${tabId}" placeholder="搜索 ${currentEngine.label}，或输入网址 / 内网 IP..." autocomplete="off" spellcheck="false" />
+          <input type="text" id="heroInput-${tabId}" name="q" role="searchbox" enterkeyhint="go" aria-label="搜索或输入网址" placeholder="搜索 ${currentEngine.label}，或输入网址 / 内网 IP..." autocomplete="off" autocapitalize="off" spellcheck="false" />
           <button type="button" class="hero-go-btn" id="heroGo-${tabId}" title="前往" aria-label="前往">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M13 6l6 6-6 6"/></svg>
           </button>
@@ -4841,6 +4860,23 @@ function updatePrivateNetworkProxyControl() {
 // 网络出口（上游代理）
 // 三条出站通道共用同一份服务端配置，这里只负责编辑与自检。
 // ---------------------------------------------------------------------------
+// Chrome/Edge/Safari 支持 -webkit-text-security，用 text + 遮罩即可避开
+// 密码管理器；Firefox 等不支持的内核回退成真正的 type=password。
+function applySecureFieldFallback() {
+  let supported = false;
+  try {
+    supported = typeof CSS === 'object' && typeof CSS.supports === 'function'
+      && CSS.supports('-webkit-text-security', 'disc');
+  } catch (e) {}
+  if (supported) return;
+  try {
+    document.querySelectorAll('input[data-secure]').forEach((el) => {
+      el.type = 'password';
+      el.classList.remove('secure-input');
+    });
+  } catch (e) {}
+}
+
 function normalizeOutboundProxyState(data) {
   const src = data && typeof data === 'object' ? data : {};
   state.outboundProxy = {
@@ -4879,7 +4915,8 @@ function collectOutboundProxyForm() {
     bypass: value('outboundProxyBypass')
       .split(/[\n,]/)
       .map((entry) => entry.trim())
-      .filter(Boolean)
+      .filter(Boolean),
+    targetForm: value('outboundProxyTargetForm') === 'ip' ? 'ip' : 'hostname'
   };
   // 密码框留空表示沿用已保存的密码，避免把掩码值回写。
   const password = value('outboundProxyPass');
@@ -4898,6 +4935,7 @@ function fillOutboundProxyForm(cfg) {
   set('outboundProxyUser', cfg.username);
   set('outboundProxyPass', '');
   set('outboundProxyBypass', (cfg.bypass || []).join('\n'));
+  set('outboundProxyTargetForm', cfg.targetForm === 'ip' ? 'ip' : 'hostname');
 }
 
 function updateOutboundProxyControls() {
@@ -6023,6 +6061,7 @@ async function loadStartupSettings() {
 function init() {
   if (state.startup.promise) return state.startup.promise;
   state.startup.promise = (async () => {
+    applySecureFieldFallback();
     applyTheme(state.settings.theme || 'system');
     if (!await ensureAuthenticated()) return;
     state.startup.authenticated = true;

@@ -600,15 +600,27 @@ test('upstream proxy opens a CONNECT tunnel, keeps private targets direct and fa
         socket.on('close', () => resolve(out));
     });
 
-    // 1) 公网目标：必须走 CONNECT，且 targetForm=ip 用的是已校验 IP，
-    //    代理侧没有机会重新解析域名。
+    // 1) 公网目标：默认（policy v2）把域名交给代理，代理可按域名规则分流，
+    //    也不会出现「本地解析的 IP 在代理出口不可达」导致的 TLS 握手失败。
     const cfg = normalizeConfig({ enabled: true, mode: 'http', host: '127.0.0.1', port: proxyPort });
+    assert.equal(cfg.targetForm, 'hostname');
     const tunnelled = await openTunnel('example.com', targetPort, '93.184.216.34', cfg);
     const bodyPromise = readAll(tunnelled);
     tunnelled.write('GET / HTTP/1.1\r\nHost: example.com\r\n\r\n');
     assert.match(await bodyPromise, /^HTTP\/1\.1 200 OK/);
     assert.equal(connects.length, 1);
-    assert.equal(connects[0], `CONNECT 93.184.216.34:${targetPort} HTTP/1.1`);
+    assert.equal(connects[0], `CONNECT example.com:${targetPort} HTTP/1.1`);
+
+    // 1b) 只有显式 targetForm=ip 时才把已校验 IP 交给代理。
+    const ipCfg = normalizeConfig({
+        enabled: true, mode: 'http', host: '127.0.0.1', port: proxyPort,
+        targetForm: 'ip', proxyPolicyVersion: 2
+    });
+    const byIp = await openTunnel('example.com', targetPort, '93.184.216.34', ipCfg);
+    const ipBody = readAll(byIp);
+    byIp.write('GET / HTTP/1.1\r\nHost: example.com\r\n\r\n');
+    assert.match(await ipBody, /^HTTP\/1\.1 200 OK/);
+    assert.equal(connects.at(-1), `CONNECT 93.184.216.34:${targetPort} HTTP/1.1`);
 
     // 2) 私有目标即使开了代理也直连，不进入隧道。
     const before = connects.length;
@@ -776,12 +788,23 @@ test('upstream proxy speaks SOCKS5 with optional username/password and honours r
         setTimeout(() => resolve(out), 3000);
     });
 
-    // 1) socks5：把已校验的 IP 交给代理，域名不出本地。
-    const local = normalizeConfig({ enabled: true, mode: 'socks5', host: '127.0.0.1', port });
+    // 1) socks5 + 显式 targetForm=ip：把已校验的 IP 交给代理，域名不出本地。
+    const local = normalizeConfig({
+        enabled: true, mode: 'socks5', host: '127.0.0.1', port,
+        targetForm: 'ip', proxyPolicyVersion: 2
+    });
     const first = await openTunnel('example.com', 443, '93.184.216.34', local);
     assert.match(await readOnce(first), /socks-ok/);
     first.destroy();
     assert.deepEqual(seen.at(-1), 'target:ip:93.184.216.34:443');
+
+    // 1b) socks5 默认（policy v2）同样把域名交给代理。
+    const defaultSocks = normalizeConfig({ enabled: true, mode: 'socks5', host: '127.0.0.1', port });
+    const fallback = await openTunnel('example.com', 443, '93.184.216.34', defaultSocks);
+    assert.match(await readOnce(fallback), /socks-ok/);
+    fallback.destroy();
+    assert.deepEqual(seen.at(-1), 'target:domain:example.com:443');
+
 
     // 2) socks5h：把域名交给代理解析。
     const remote = normalizeConfig({ enabled: true, mode: 'socks5h', host: '127.0.0.1', port });
