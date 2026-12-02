@@ -383,6 +383,22 @@
               "size": 44065048
             }
           }
+        },
+        "1.0.36": {
+          "changelog": "极光浏览器 Aurora v1.0.36\n\n- fix: 修复经代理使用一段时间后卡死，并识别 Cloudflare 挑战 (d927c4f)\n- chore: update fnpack.json for v1.0.35 [skip ci] (14ae49c)",
+          "updated_at": "2026-12-02T09:02:04+00:00",
+          "packages": {
+            "arm": {
+              "download_url": "https://github.com/mckenzied3/Aurora-Browser/releases/download/v1.0.36/fn-browser-arm64.fpk",
+              "sha256": "80e96aca0b4cd2ff662b58a97419775494979bd5a9edc70adb118a8d3abad590",
+              "size": 44029259
+            },
+            "x86": {
+              "download_url": "https://github.com/mckenzied3/Aurora-Browser/releases/download/v1.0.36/fn-browser-x86_64.fpk",
+              "sha256": "8d64ae7e30f18d488a2b2957e2b44ac9d147a9397378fe16a86ebe05f4c32197",
+              "size": 44067508
+            }
+          }
         }
       }
     }
