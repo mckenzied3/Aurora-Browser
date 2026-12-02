@@ -2,6 +2,14 @@
 
 ## [未发布]
 
+### 修复内核脚本执行乱序（1.0.43）
+
+- **修复 `globalThis.$scramjet is undefined` 导致 Scramjet 永远起不来**：动态插入的 `<script>` 默认 `async = true`，执行顺序取决于下载完成顺序而非插入顺序。并行加载时 `controller.api.js`、`scramjet-utils.js` 会跑在 `scramjet.js` 前面，解构 `globalThis.$scramjet` 直接抛 `TypeError: Cannot destructure property 'CookieJar' of ... as it is undefined`，`$scramjetController` 因此未定义，内核启动失败并回退轻量内核。
+  - 给动态脚本设置 `script.async = false`：**下载仍然并行，执行严格按插入顺序**。
+  - 连接自检里表现为「Service Worker: 异常」，但真正原因是上面的脚本乱序（SW 本身注册正常）。
+
+限速实测（1.5 Mbps / 200 ms RTT）：`$scramjet`、`$scramjetController` 均为 object，零错误，`example.com` 正确走 Scramjet，就绪 8.7 秒。
+
 ### 启动超时链修正（1.0.42）
 
 上一版的并行加载引入了两个被硬编码的短超时，在慢链路上会把内核启动直接打断：

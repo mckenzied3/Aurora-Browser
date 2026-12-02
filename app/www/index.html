@@ -2792,6 +2792,12 @@ function loadScriptTag(src) {
   if (scriptLoads.has(src)) return scriptLoads.get(src);
   const script = document.createElement('script');
   script.src = src;
+  // 动态插入的 <script> 默认 async=true，执行顺序与下载完成顺序一致、
+  // 与插入顺序无关。controller.api.js 和 scramjet-utils.js 都要解构
+  // globalThis.$scramjet（由 scramjet.js 定义），乱序执行会直接抛
+  // "Cannot destructure property 'CookieJar' of ... as it is undefined"。
+  // async=false 让它们并行下载、但严格按插入顺序执行。
+  script.async = false;
   const loaded = withTimeout(new Promise((resolve, reject) => {
     script.onload = resolve;
     script.onerror = () => reject(new Error('脚本加载失败: ' + src));
