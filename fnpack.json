@@ -463,6 +463,22 @@
               "size": 44067190
             }
           }
+        },
+        "1.0.41": {
+          "changelog": "极光浏览器 Aurora v1.0.41\n\n- perf: 静态资源 brotli/gzip 压缩 + 内核并行加载，启动 9s -> 1s (2b99958)\n- chore: update fnpack.json for v1.0.40 [skip ci] (9b2f4e9)",
+          "updated_at": "2026-12-02T12:07:06+00:00",
+          "packages": {
+            "arm": {
+              "download_url": "https://github.com/mckenzied3/Aurora-Browser/releases/download/v1.0.41/fn-browser-arm64.fpk",
+              "sha256": "2e51cd3b922f0ed1343ee49640ecc96fcf5e6e192b092acab58e79309f1b3d17",
+              "size": 44027021
+            },
+            "x86": {
+              "download_url": "https://github.com/mckenzied3/Aurora-Browser/releases/download/v1.0.41/fn-browser-x86_64.fpk",
+              "sha256": "2a67b37ab2744da2e294536fb0ecf7d94d0aa241b05d93496bb1763d7dd1e901",
+              "size": 44067795
+            }
+          }
         }
       }
     }
