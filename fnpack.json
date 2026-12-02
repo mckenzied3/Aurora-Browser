@@ -495,6 +495,22 @@
               "size": 44067731
             }
           }
+        },
+        "1.0.43": {
+          "changelog": "极光浏览器 Aurora v1.0.43\n\n- fix: 动态脚本 async=false，修复 $scramjet 未定义导致内核起不来 (a7b98f6)\n- chore: update fnpack.json for v1.0.42 [skip ci] (4809b10)",
+          "updated_at": "2026-12-02T14:31:02+00:00",
+          "packages": {
+            "arm": {
+              "download_url": "https://github.com/mckenzied3/Aurora-Browser/releases/download/v1.0.43/fn-browser-arm64.fpk",
+              "sha256": "49010b517313d0286075bcef15ed5740833031835a163e66fc6e5895dbc77989",
+              "size": 44030964
+            },
+            "x86": {
+              "download_url": "https://github.com/mckenzied3/Aurora-Browser/releases/download/v1.0.43/fn-browser-x86_64.fpk",
+              "sha256": "716f79a385dcd502f84071866b2c1c4845906782f3c65eb660f3f685ce138ebf",
+              "size": 44068375
+            }
+          }
         }
       }
     }
