@@ -335,6 +335,22 @@
               "size": 44046959
             }
           }
+        },
+        "1.0.6": {
+          "changelog": "### 新增\n\n- 全新桌面级浏览器外壳：桌面浏览器式标签栏（真实网站图标、拖拽排序、中键关闭）、地址栏历史/书签补全下拉、历史/书签侧边栏、页内查找（命中计数与高亮跳转）、菜单与快捷键缩放、全套键盘快捷键，底部状态栏常驻内核状态角标。\n- 默认书签改为六个常用站点：必应搜索、Bilibili、GitHub、OpenAI、Gemini、Muse（仅首次运行时写入，已有书签不受影响）。\n\n### 优化\n\n- 打包只带一份 Node 运行时（此前同一二进制在包里出现两次）：ARM64 包从约 79.6 MB 降至约 43 MB，x86_64 包同步瘦身。",
+          "updated_at": "2026-12-02T08:27:09+00:00",
+          "packages": {
+            "arm": {
+              "download_url": "https://github.com/mckenzied3/Aurora-Browser/releases/download/v1.0.6/fn-browser-arm64.fpk",
+              "sha256": "9f727f6c8fcb41188deebf2ed096d45428a96e6faef6fad770621aff9b29a6f2",
+              "size": 44022286
+            },
+            "x86": {
+              "download_url": "https://github.com/mckenzied3/Aurora-Browser/releases/download/v1.0.6/fn-browser-x86_64.fpk",
+              "sha256": "33038f207e2a0bcc2bdd27f0d7189838d304e45041562dfbdc153d7ad74ba9f1",
+              "size": 44062183
+            }
+          }
         }
       }
     }
