@@ -511,6 +511,22 @@
               "size": 44068375
             }
           }
+        },
+        "1.0.44": {
+          "changelog": "极光浏览器 Aurora v1.0.44\n\n- fix: 首次访问自动重载让 SW 接管，导航等待内核放宽到 25s (3ba973a)\n- chore: update fnpack.json for v1.0.43 [skip ci] (b70a3af)",
+          "updated_at": "2026-12-02T15:20:15+00:00",
+          "packages": {
+            "arm": {
+              "download_url": "https://github.com/mckenzied3/Aurora-Browser/releases/download/v1.0.44/fn-browser-arm64.fpk",
+              "sha256": "8884d8491c2fe9e9be8f106753b9d46564a463dca21183b0755c87ec81be5a62",
+              "size": 44029246
+            },
+            "x86": {
+              "download_url": "https://github.com/mckenzied3/Aurora-Browser/releases/download/v1.0.44/fn-browser-x86_64.fpk",
+              "sha256": "91ab22bc7d2899f8bd1efebbfac99324036b77fcab29776965c07be25519f9d7",
+              "size": 44068858
+            }
+          }
         }
       }
     }
