@@ -79,7 +79,25 @@ function rewriteHtmlForLiteProxy(html, baseUrl) {
 
 const LITE_SANDBOX = 'sandbox allow-scripts allow-forms allow-downloads';
 
-function createLiteProxy({ tokenParam, timeoutMs = 20000, dnsTimeoutMs = 5000, maxHtmlBytes = 8 * 1024 * 1024, allowPrivateNetworkProxy = false, resolveTarget = resolveTargetAddresses }) {
+function createLiteProxy({ tokenParam, timeoutMs = 20000, dnsTimeoutMs = 5000, maxHtmlBytes = 8 * 1024 * 1024, allowPrivateNetworkProxy = false, resolveTarget = resolveTargetAddresses, getAgent = null }) {
+    // 上游代理启用时返回对应协议的 Agent；未启用时返回 undefined，
+    // Node 会退回默认直连行为，与改造前完全一致。
+    const pickAgent = (protocol) => {
+        if (typeof getAgent !== 'function') return undefined;
+        try {
+            return getAgent(protocol === 'https:' ? 'https' : 'http') || undefined;
+        } catch {
+            return undefined;
+        }
+    };
+    const describeUpstreamError = (err) => {
+        const code = err && err.code ? String(err.code) : '';
+        if (!code.startsWith('PROXY_') && code !== 'TARGET_TIMEOUT') return null;
+        const detail = err && err.detail ? `（${err.detail}）` : '';
+        return `上游代理访问失败：${err.message || code}${detail}。` +
+            '请检查「设置 → 网络出口」中的代理地址，或暂时关闭上游代理。';
+    };
+
     return async function handleLiteProxy(req, res, encodedPart, extraSearch) {
         // Response-level sandbox also protects a directly opened proxy URL.
         // Omitting allow-same-origin separates page scripts from our management UI.
@@ -177,6 +195,10 @@ function createLiteProxy({ tokenParam, timeoutMs = 20000, dnsTimeoutMs = 5000, m
                 method: req.method,
                 headers,
                 lookup: targetResolution.lookup,
+                auroraTargetIp: targetResolution.addresses && targetResolution.addresses[0]
+                    ? targetResolution.addresses[0].address
+                    : undefined,
+                agent: pickAgent(parsed.protocol),
                 timeout: timeoutMs
             },
             (proxyRes) => {
@@ -248,7 +270,10 @@ function createLiteProxy({ tokenParam, timeoutMs = 20000, dnsTimeoutMs = 5000, m
         );
 
         proxyReq.on('timeout', () => fail(504, '请求超时，请检查目标地址或稍后重试。'));
-        proxyReq.on('error', () => fail(502, '连接目标站点失败，请检查地址、网络或站点证书。'));
+        proxyReq.on('error', (err) => {
+            const upstream = describeUpstreamError(err);
+            fail(upstream ? 502 : 502, upstream || '连接目标站点失败，请检查地址、网络或站点证书。');
+        });
         req.on('aborted', () => proxyReq.destroy());
         res.on('close', () => {
             if (!res.writableEnded) {

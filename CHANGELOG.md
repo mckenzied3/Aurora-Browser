@@ -1,5 +1,18 @@
 # 更新日志
 
+## [未发布]
+
+### 网络出口（上游代理）
+
+- **新增可选上游代理，对齐桌面浏览器的“手动配置代理”**：设置中新增「网络出口（上游代理）」，支持 HTTP（`CONNECT` 隧道）、SOCKS5（本地解析）与 SOCKS5（远程解析），支持用户名/密码认证、域名通配与 CIDR 例外列表，并提供「测试连接」在一次点击内区分连通、认证失败、连接被拒与超时。保存即生效，无需重启或重载内核。
+- **三条出站通道统一复用同一个隧道实现**：`/lite-proxy`、`/api/transport-fetch` 通过注入 `http.Agent` / `https.Agent` 生效，Scramjet 的 Wisp 主路径通过 `wisp-js` 官方 `routeRequest(request, socket, head, conn_options)` 的 `TCPSocket` 注入点生效，**未修改任何依赖包**，升级 `wisp-js` 不受影响。
+- **安全模型不降级**：目标 IP 仍由原有 `pinnedLookup` / `lookup_ip` 先行校验，隧道建立时复用同一批已校验地址（`targetForm=ip` 默认值），代理侧无法通过重新解析被 DNS 污染带偏；局域网与私有目标始终直连，不进入代理。
+- **自动关闭 UDP 流**：启用上游代理后 `allow_udp_streams` 置为 `false`，Wisp v2 握手不再宣告 UDP 扩展，避免 UDP 类流量（WebRTC）静默失败；关闭代理后自动恢复。
+- **修复隧道建立后的首包丢失**：`CONNECT` / SOCKS5 握手完成时若代理已开始转发目标数据，此前 `unshift` 会被 flowing 状态的 Readable 立即消费而静默丢弃（表现为隧道成功但页面一直空白）；现改为握手结束时暂停、由消费方注册监听后再恢复。
+- **修复上游代理在应答 `CONNECT` 前断开时请求永久悬挂**：新增 `close` 兜底，改为快速失败并返回明确错误码（`PROXY_CLOSED` / `PROXY_UNREACHABLE`），不再等到请求超时。
+- 新增 `OUTBOUND_PROXY` 环境变量（支持 `http://user:pass@host:port`、`socks5://host:port` 与裸 `host:port`），设置后界面开关被锁定；代理口令不会通过任何 API 回显（仅返回 `hasPassword`）。
+- 连接自检新增第 5 项「上游代理」，未启用时不参与失败判定。
+
 ## [1.0.33] - 2026-12-02
 
 ### 代理内核兼容性修复

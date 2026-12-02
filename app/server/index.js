@@ -10,6 +10,15 @@ const { createTlsManager } = require('./tls');
 const { createLiteProxy } = require('./lite-proxy');
 const { createTransportFetchHandler } = require('./transport-fetch');
 const { configureWispPrivateNetwork, resolveTargetAddresses } = require('./network-policy');
+const {
+    normalizeConfig: normalizeProxyConfig,
+    toPublicJson: proxyConfigToPublic,
+    parseProxyUrl,
+    createAgentSet,
+    destroyAgentSet,
+    makeProxiedSocketClass,
+    testConnectivity
+} = require('./upstream-proxy');
 const { isTrustedBrowserRequest, safeCookieValue } = require('./request-security');
 
 const APP_VERSION = (() => {
@@ -26,10 +35,47 @@ const ENV_AUTH_TOKEN = process.env.AUTH_TOKEN || '';
 const TOKEN_PARAM = '_aurora_token';
 const ENV_PRIVATE_NETWORK_PROXY = process.env.ALLOW_PRIVATE_NETWORK_PROXY;
 const ENV_PRIVATE_NETWORK_PROXY_LOCKED = typeof ENV_PRIVATE_NETWORK_PROXY === 'string' && ENV_PRIVATE_NETWORK_PROXY.trim() !== '';
+const ENV_OUTBOUND_PROXY = process.env.OUTBOUND_PROXY;
+const ENV_OUTBOUND_PROXY_LOCKED = typeof ENV_OUTBOUND_PROXY === 'string' && ENV_OUTBOUND_PROXY.trim() !== '';
 let allowPrivateNetworkProxy = ENV_PRIVATE_NETWORK_PROXY === '1';
 let wispServerInstance = null;
 const SESSION_COOKIE_NAME = 'aurora_session';
 let activeAuthToken = ENV_AUTH_TOKEN;
+
+// ---------------------------------------------------------------------------
+// 上游代理（网络出口）运行时状态
+// 三条出站通道共用这一份配置：lite-proxy、transport-fetch、Wisp。
+// ---------------------------------------------------------------------------
+let outboundProxy = normalizeProxyConfig({});
+let outboundProxyAgents = null;
+
+function currentProxyConfig() {
+    return outboundProxy;
+}
+
+function applyOutboundProxy(nextConfig) {
+    const previous = outboundProxy;
+    outboundProxy = nextConfig;
+    destroyAgentSet(outboundProxyAgents);
+    outboundProxyAgents = nextConfig.enabled
+        ? createAgentSet(nextConfig)
+        : null;
+    if (wispServerInstance && wispServerInstance.options) {
+        // 上游代理一律是单条 TCP 隧道，不支持 UDP；
+        // 关闭 allow_udp_streams 后 Wisp v2 握手不再宣告 UDP 扩展，
+        // 客户端根本不会发起 UDP 流，比"连上再拒绝"干净得多。
+        const allowUdp = !nextConfig.enabled;
+        if (wispServerInstance.options.allow_udp_streams !== allowUdp) {
+            wispServerInstance.options.allow_udp_streams = allowUdp;
+            console.log(`[fn-browser] Wisp UDP 流: ${allowUdp ? '启用' : '已关闭（上游代理模式）'}`);
+        }
+    }
+    if (previous.enabled !== nextConfig.enabled) {
+        console.log(nextConfig.enabled
+            ? `[fn-browser] 上游代理已启用: ${nextConfig.mode}://${nextConfig.host}:${nextConfig.port}`
+            : '[fn-browser] 上游代理已关闭，恢复直连');
+    }
+}
 
 function sessionCookieFor(secret) {
     if (!secret) return '';
@@ -104,7 +150,18 @@ const DEFAULT_SETTINGS = {
     homepageMode: 'dashboard',
     maxHistory: 200,
     allowPrivateNetworkProxy: false,
-    autoSleepMinutes: 0
+    autoSleepMinutes: 0,
+    outboundProxy: {
+        enabled: false,
+        mode: 'http',
+        host: '',
+        port: 0,
+        username: '',
+        password: '',
+        bypass: [],
+        targetForm: 'ip',
+        onFailure: 'fail'
+    }
 };
 
 readJson(BOOKMARKS_FILE, DEFAULT_BOOKMARKS);
@@ -113,6 +170,11 @@ const initSettings = readJson(SETTINGS_FILE, DEFAULT_SETTINGS);
 if (!ENV_PRIVATE_NETWORK_PROXY_LOCKED) allowPrivateNetworkProxy = initSettings.allowPrivateNetworkProxy === true;
 if (!ENV_AUTH_TOKEN && initSettings.authPassword) {
     activeAuthToken = String(initSettings.authPassword);
+}
+// 环境变量优先于界面配置，和 ALLOW_PRIVATE_NETWORK_PROXY 的锁定语义保持一致。
+{
+    const fromEnv = ENV_OUTBOUND_PROXY_LOCKED ? parseProxyUrl(ENV_OUTBOUND_PROXY) : null;
+    outboundProxy = normalizeProxyConfig(fromEnv || initSettings.outboundProxy);
 }
 const tlsManager = createTlsManager({
     dataDir: DATA_DIR,
@@ -125,12 +187,14 @@ const tlsManager = createTlsManager({
 const handleLiteProxy = createLiteProxy({
     tokenParam: TOKEN_PARAM,
     allowPrivateNetworkProxy: () => allowPrivateNetworkProxy,
-    resolveTarget: resolveTargetAddresses
+    resolveTarget: resolveTargetAddresses,
+    getAgent: (protocol) => (outboundProxyAgents ? outboundProxyAgents[`${protocol}:`] : undefined)
 });
 
 const handleTransportFetch = createTransportFetchHandler({
     allowPrivateNetworkProxy: () => allowPrivateNetworkProxy,
-    resolveTarget: resolveTargetAddresses
+    resolveTarget: resolveTargetAddresses,
+    getAgent: (protocol) => (outboundProxyAgents ? outboundProxyAgents[`${protocol}:`] : undefined)
 });
 
 // ---------------------------------------------------------------------------
@@ -156,8 +220,15 @@ try {
         '/epoxy/': epoxyDir
     };
     configureWispPrivateNetwork(wispServerInstance, allowPrivateNetworkProxy);
-    wispRouteRequest = wispServerInstance.routeRequest.bind(wispServerInstance);
+    // 官方注入点：routeRequest(request, socket, head, conn_options) 的第 4 个参数
+    // 会原样传给 ServerConnection，其中 TCPSocket 是可替换的鸭子类型实现。
+    // 这样上游代理就能覆盖 Wisp 的出站连接，而无需修改依赖包。
+    const ProxiedTCPSocket = makeProxiedSocketClass(currentProxyConfig);
+    wispRouteRequest = (req, socket, head) =>
+        wispServerInstance.routeRequest(req, socket, head, { TCPSocket: ProxiedTCPSocket });
     engineMode = 'scramjet';
+    // Wisp 就绪后再应用一次，确保 UDP 流开关与当前出口配置一致。
+    applyOutboundProxy(outboundProxy);
     console.log('[fn-browser] Scramjet + Wisp 内核已就绪');
 } catch (err) {
     console.log(`[fn-browser] 未检测到 Scramjet 依赖，启用内置零依赖轻量代理内核（${err.message}）`);
@@ -294,11 +365,36 @@ async function handleApi(req, res, pathname, parsedUrl) {
             engine: engineMode,
             privateNetworkProxy: allowPrivateNetworkProxy,
             privateNetworkProxyLocked: ENV_PRIVATE_NETWORK_PROXY_LOCKED,
+            outboundProxy: proxyConfigToPublic(outboundProxy),
+            outboundProxyLocked: ENV_OUTBOUND_PROXY_LOCKED,
             https: { enabled: hs.enabled, port: hs.port, mode: hs.mode },
             version: APP_VERSION,
             uptime: Math.floor(process.uptime()),
             memoryMB: Math.round(process.memoryUsage().rss / 1024 / 1024)
         });
+    }
+
+    if (pathname === '/api/proxy-test' && req.method === 'POST') {
+        let body = {};
+        try {
+            body = await parseBody(req);
+        } catch {
+            body = {};
+        }
+        // 支持"测试尚未保存的表单"：表单里没填密码时沿用已保存的密码。
+        let candidate;
+        if (body && body.outboundProxy && typeof body.outboundProxy === 'object' && !Array.isArray(body.outboundProxy)) {
+            const raw = { ...body.outboundProxy, enabled: true };
+            if (!Object.prototype.hasOwnProperty.call(body.outboundProxy, 'password')) {
+                raw.password = outboundProxy.password;
+            }
+            candidate = normalizeProxyConfig(raw);
+        } else {
+            candidate = outboundProxy;
+        }
+        // 固定探测目标，不接受调用方指定，避免这个接口变成 SSRF 探测器。
+        const result = await testConnectivity(candidate);
+        return sendJson(res, 200, result);
     }
 
     if (pathname === '/api/transport-fetch') {
@@ -365,13 +461,17 @@ async function handleApi(req, res, pathname, parsedUrl) {
 
     if (pathname === '/api/settings') {
         if (req.method === 'GET') {
-            const { authPassword, downloadDir, ...safe } = readJson(SETTINGS_FILE, DEFAULT_SETTINGS);
+            const { authPassword, downloadDir, outboundProxy: storedProxy, ...safe } =
+                readJson(SETTINGS_FILE, DEFAULT_SETTINGS);
+            void storedProxy;
             return sendJson(res, 200, {
                 ...safe,
                 allowPrivateNetworkProxy,
                 privateNetworkProxyLocked: ENV_PRIVATE_NETWORK_PROXY_LOCKED,
                 hasAuthPassword: Boolean(authPassword),
-                envLocked: Boolean(ENV_AUTH_TOKEN)
+                envLocked: Boolean(ENV_AUTH_TOKEN),
+                outboundProxy: proxyConfigToPublic(outboundProxy),
+                outboundProxyLocked: ENV_OUTBOUND_PROXY_LOCKED
             });
         }
         if (req.method === 'PUT') {
@@ -388,6 +488,35 @@ async function handleApi(req, res, pathname, parsedUrl) {
                 return sendJson(res, 400, { error: 'autoSleepMinutes must be 0, 15, 30 or 60' });
             }
             const current = readJson(SETTINGS_FILE, DEFAULT_SETTINGS);
+
+            // 上游代理：校验后归一化；password 不传则沿用旧值（前端不回显密码）。
+            const hasOutboundProxyPatch = Object.prototype.hasOwnProperty.call(patch, 'outboundProxy');
+            let nextOutboundProxy = null;
+            if (hasOutboundProxyPatch) {
+                if (ENV_OUTBOUND_PROXY_LOCKED) {
+                    return sendJson(res, 400, { error: 'OUTBOUND_PROXY is fixed by the server environment' });
+                }
+                if (!patch.outboundProxy || typeof patch.outboundProxy !== 'object' || Array.isArray(patch.outboundProxy)) {
+                    return sendJson(res, 400, { error: 'outboundProxy must be an object' });
+                }
+                const previous = current.outboundProxy && typeof current.outboundProxy === 'object'
+                    ? current.outboundProxy
+                    : {};
+                const raw = { ...patch.outboundProxy };
+                if (!Object.prototype.hasOwnProperty.call(raw, 'password')) {
+                    raw.password = previous.password || '';
+                }
+                nextOutboundProxy = normalizeProxyConfig(raw);
+                if (nextOutboundProxy.enabled) {
+                    if (!nextOutboundProxy.host) {
+                        return sendJson(res, 400, { error: '启用上游代理时必须填写代理地址' });
+                    }
+                    if (!nextOutboundProxy.port) {
+                        return sendJson(res, 400, { error: '上游代理端口无效（应为 1-65535）' });
+                    }
+                }
+                patch.outboundProxy = nextOutboundProxy;
+            }
             // Ignore the removed download preference without touching its old directory.
             delete patch.downloadDir;
             delete current.downloadDir;
@@ -415,11 +544,14 @@ async function handleApi(req, res, pathname, parsedUrl) {
                 throw err;
             }
             if (hasPrivateNetworkPatch) allowPrivateNetworkProxy = patch.allowPrivateNetworkProxy;
+            // 配置落盘成功后才切换运行时出口，避免写盘失败却已改变出站路径。
+            if (hasOutboundProxyPatch) applyOutboundProxy(nextOutboundProxy);
             if (typeof patch.authPassword === 'string') {
                 activeAuthToken = patch.authPassword;
                 extraHeaders['Set-Cookie'] = buildSessionCookieHeader(req, activeAuthToken);
             }
-            const { authPassword, ...safe } = updated;
+            const { authPassword, outboundProxy: updatedProxy, ...safe } = updated;
+            void updatedProxy;
             return sendJson(
                 res,
                 200,
@@ -428,7 +560,9 @@ async function handleApi(req, res, pathname, parsedUrl) {
                     allowPrivateNetworkProxy,
                     privateNetworkProxyLocked: ENV_PRIVATE_NETWORK_PROXY_LOCKED,
                     hasAuthPassword: Boolean(authPassword),
-                    envLocked: Boolean(ENV_AUTH_TOKEN)
+                    envLocked: Boolean(ENV_AUTH_TOKEN),
+                    outboundProxy: proxyConfigToPublic(outboundProxy),
+                    outboundProxyLocked: ENV_OUTBOUND_PROXY_LOCKED
                 },
                 extraHeaders
             );

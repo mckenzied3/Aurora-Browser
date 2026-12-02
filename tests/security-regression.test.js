@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const http = require('node:http');
+const net = require('node:net');
 const { createRequire } = require('node:module');
 const { isTrustedBrowserRequest, safeCookieValue } = require('../app/server/request-security');
 const { createLiteProxy } = require('../app/server/lite-proxy');
@@ -537,4 +538,265 @@ test('transport-fetch handles >24KB response headers, preserves multi-Set-Cookie
     assert.equal(receivedPost.body, 'a=1&b=2');
     assert.equal(receivedPost.cl, '7');
     assert.equal(JSON.parse(echoed.body).echoed, 'a=1&b=2');
+});
+
+// ---------------------------------------------------------------------------
+// 上游代理（网络出口）
+// ---------------------------------------------------------------------------
+
+function freePort() {
+    return new Promise((resolve) => {
+        const probe = net.createServer();
+        probe.listen(0, '127.0.0.1', () => {
+            const { port } = probe.address();
+            probe.close(() => resolve(port));
+        });
+    });
+}
+
+test('upstream proxy opens a CONNECT tunnel, keeps private targets direct and fails closed', async t => {
+    const { normalizeConfig, openTunnel, shouldBypass, toPublicJson } = require('../app/server/upstream-proxy');
+
+    const target = net.createServer((socket) => {
+        socket.once('data', () => {
+            socket.end('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi');
+        });
+    });
+    await new Promise((resolve) => target.listen(0, '127.0.0.1', resolve));
+    const targetPort = target.address().port;
+
+    const connects = [];
+    const proxy = net.createServer((socket) => {
+        let buffered = Buffer.alloc(0);
+        const onData = (chunk) => {
+            buffered = Buffer.concat([buffered, chunk]);
+            const end = buffered.indexOf('\r\n\r\n');
+            if (end === -1) return;
+            socket.removeListener('data', onData);
+            connects.push(buffered.subarray(0, end).toString('latin1').split('\r\n')[0]);
+            socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+            const rest = buffered.subarray(end + 4);
+            const upstream = net.connect(targetPort, '127.0.0.1', () => {
+                if (rest.length > 0) upstream.write(rest);
+                upstream.pipe(socket);
+                socket.pipe(upstream);
+            });
+            upstream.on('error', () => socket.destroy());
+        };
+        socket.on('data', onData);
+        socket.on('error', () => {});
+    });
+    await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+    const proxyPort = proxy.address().port;
+    t.after(async () => {
+        await new Promise((resolve) => proxy.close(resolve));
+        await new Promise((resolve) => target.close(resolve));
+    });
+
+    const readAll = (socket) => new Promise((resolve) => {
+        let out = '';
+        socket.on('data', (chunk) => { out += chunk.toString('latin1'); });
+        socket.on('end', () => resolve(out));
+        socket.on('close', () => resolve(out));
+    });
+
+    // 1) 公网目标：必须走 CONNECT，且 targetForm=ip 用的是已校验 IP，
+    //    代理侧没有机会重新解析域名。
+    const cfg = normalizeConfig({ enabled: true, mode: 'http', host: '127.0.0.1', port: proxyPort });
+    const tunnelled = await openTunnel('example.com', targetPort, '93.184.216.34', cfg);
+    const bodyPromise = readAll(tunnelled);
+    tunnelled.write('GET / HTTP/1.1\r\nHost: example.com\r\n\r\n');
+    assert.match(await bodyPromise, /^HTTP\/1\.1 200 OK/);
+    assert.equal(connects.length, 1);
+    assert.equal(connects[0], `CONNECT 93.184.216.34:${targetPort} HTTP/1.1`);
+
+    // 2) 私有目标即使开了代理也直连，不进入隧道。
+    const before = connects.length;
+    const direct = await openTunnel('nas.lan', targetPort, '127.0.0.1', cfg);
+    const directBody = readAll(direct);
+    direct.write('GET / HTTP/1.1\r\nHost: nas.lan\r\n\r\n');
+    assert.match(await directBody, /^HTTP\/1\.1 200 OK/);
+    assert.equal(connects.length, before);
+
+    // 3) 例外列表只影响域名/IP 判断，不改变私有目标策略。
+    assert.equal(shouldBypass('nas.test', '93.184.216.34', { bypass: ['*.test'] }), true);
+    assert.equal(shouldBypass('example.com', '93.184.216.34', { bypass: ['*.test'] }), false);
+    assert.equal(shouldBypass('example.com', '10.1.1.1', { bypass: [] }), true);
+
+    // 4) 代理不可达时报明确错误码，且默认不回退直连。
+    const deadPort = await freePort();
+    const deadCfg = normalizeConfig({ enabled: true, mode: 'http', host: '127.0.0.1', port: deadPort });
+    await assert.rejects(
+        openTunnel('example.com', 80, '93.184.216.34', deadCfg),
+        (err) => err.code === 'PROXY_UNREACHABLE'
+    );
+
+    // 5) 对外序列化永不包含密码。
+    const withSecret = normalizeConfig({
+        enabled: true, host: '10.0.0.2', port: 3128, username: 'u', password: 'top-secret'
+    });
+    const published = JSON.stringify(toPublicJson(withSecret));
+    assert.equal(published.includes('top-secret'), false);
+    assert.equal(toPublicJson(withSecret).hasPassword, true);
+});
+
+test('lite proxy surfaces an upstream proxy failure instead of a generic error', async t => {
+    const { normalizeConfig, createAgentSet, destroyAgentSet } = require('../app/server/upstream-proxy');
+    const deadPort = await freePort();
+    const agents = createAgentSet(normalizeConfig({ enabled: true, mode: 'http', host: '127.0.0.1', port: deadPort }));
+    t.after(() => destroyAgentSet(agents));
+
+    const { url } = await withProxy(t, (req, res) => res.end('should not be reached'), {
+        // 目标固定为一个"公网"地址，避免命中私有目标直连策略。
+        resolveTarget: async () => ({
+            addresses: [{ address: '93.184.216.34', family: 4 }],
+            lookup: (_hostname, _options, callback) => callback(null, '93.184.216.34', 4)
+        }),
+        getAgent: (protocol) => agents[`${protocol}:`]
+    });
+
+    const response = await request(url('/page'));
+    assert.equal(response.status, 502);
+    assert.match(response.body, /上游代理/);
+});
+
+test('upstream proxy fails fast when the proxy drops before acknowledging CONNECT', async t => {
+    const { normalizeConfig, openTunnel } = require('../app/server/upstream-proxy');
+    // 代理接受 TCP 后立刻断开：没有 close 兜底时隧道建立会永久悬挂。
+    const dropper = net.createServer((socket) => socket.destroy());
+    await new Promise((resolve) => dropper.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise((resolve) => dropper.close(resolve)));
+
+    const cfg = normalizeConfig({
+        enabled: true, mode: 'http', host: '127.0.0.1', port: dropper.address().port
+    });
+    await assert.rejects(
+        Promise.race([
+            openTunnel('example.com', 80, '93.184.216.34', cfg),
+            new Promise((_, reject) => setTimeout(
+                () => reject(new Error('隧道建立没有在 3 秒内失败，可能已悬挂')),
+                3000
+            ))
+        ]),
+        // ECONNRESET 会先触发 error 分支，正常关闭则走 close 分支；
+        // 关键是「快速以代理错误失败」，而不是悬挂后变成目标超时。
+        (err) => typeof err.code === 'string' && err.code.startsWith('PROXY_')
+    );
+});
+
+test('upstream proxy speaks SOCKS5 with optional username/password and honours remote DNS', async t => {
+    const { normalizeConfig, openTunnel } = require('../app/server/upstream-proxy');
+    const seen = [];
+    let requireAuth = false;
+
+    const live = [];
+    const socks = net.createServer((socket) => {
+        live.push(socket);
+        socket.on('close', () => {
+            const at = live.indexOf(socket);
+            if (at !== -1) live.splice(at, 1);
+        });
+        let buf = Buffer.alloc(0);
+        let phase = 'greeting';
+        const onData = (chunk) => {
+            buf = Buffer.concat([buf, chunk]);
+            if (phase === 'greeting') {
+                if (buf.length < 2) return;
+                const methods = buf.subarray(2, 2 + buf[1]);
+                buf = buf.subarray(2 + buf[1]);
+                const wantsAuth = requireAuth && methods.includes(0x02);
+                socket.write(Buffer.from([0x05, wantsAuth ? 0x02 : 0x00]));
+                phase = wantsAuth ? 'auth' : 'request';
+                if (!wantsAuth) onData(Buffer.alloc(0));
+                return;
+            }
+            if (phase === 'auth') {
+                if (buf.length < 2) return;
+                const ulen = buf[1];
+                if (buf.length < 3 + ulen) return;
+                const plen = buf[2 + ulen];
+                if (buf.length < 3 + ulen + plen) return;
+                const user = buf.subarray(2, 2 + ulen).toString();
+                const pass = buf.subarray(3 + ulen, 3 + ulen + plen).toString();
+                seen.push(`auth:${user}:${pass}`);
+                socket.write(Buffer.from([0x01, 0x00]));
+                buf = buf.subarray(3 + ulen + plen);
+                phase = 'request';
+                onData(Buffer.alloc(0));
+                return;
+            }
+            if (phase === 'request') {
+                if (buf.length < 5) return;
+                const atyp = buf[3];
+                let host;
+                let headerLength;
+                if (atyp === 0x01) {
+                    host = [...buf.subarray(4, 8)].join('.');
+                    headerLength = 4 + 4 + 2;
+                } else if (atyp === 0x03) {
+                    const len = buf[4];
+                    if (buf.length < 5 + len + 2) return;
+                    host = buf.subarray(5, 5 + len).toString();
+                    headerLength = 5 + len + 2;
+                } else if (atyp === 0x04) {
+                    if (buf.length < 4 + 16 + 2) return;
+                    host = 'ipv6';
+                    headerLength = 4 + 16 + 2;
+                } else {
+                    socket.destroy();
+                    return;
+                }
+                if (buf.length < headerLength) return;
+                const port = buf.readUInt16BE(headerLength - 2);
+                seen.push(`target:${atyp === 0x03 ? 'domain' : 'ip'}:${host}:${port}`);
+                socket.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]));
+                socket.write('HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nsocks-ok');
+                phase = 'done';
+                socket.removeListener('data', onData);
+            }
+        };
+        socket.on('data', onData);
+        socket.on('error', () => {});
+    });
+    await new Promise((resolve) => socks.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise((resolve) => {
+        // 隧道 socket 由 openTunnel 返回，测试里必须主动断开，
+        // 否则 server.close() 会一直等待活跃连接。
+        for (const socket of [...live]) socket.destroy();
+        socks.close(resolve);
+    }));
+    const port = socks.address().port;
+
+    const readOnce = (socket) => new Promise((resolve) => {
+        let out = '';
+        socket.on('data', (chunk) => {
+            out += chunk.toString('latin1');
+            if (out.includes('socks-ok')) resolve(out);
+        });
+        setTimeout(() => resolve(out), 3000);
+    });
+
+    // 1) socks5：把已校验的 IP 交给代理，域名不出本地。
+    const local = normalizeConfig({ enabled: true, mode: 'socks5', host: '127.0.0.1', port });
+    const first = await openTunnel('example.com', 443, '93.184.216.34', local);
+    assert.match(await readOnce(first), /socks-ok/);
+    first.destroy();
+    assert.deepEqual(seen.at(-1), 'target:ip:93.184.216.34:443');
+
+    // 2) socks5h：把域名交给代理解析。
+    const remote = normalizeConfig({ enabled: true, mode: 'socks5h', host: '127.0.0.1', port });
+    const second = await openTunnel('example.com', 443, '93.184.216.34', remote);
+    assert.match(await readOnce(second), /socks-ok/);
+    second.destroy();
+    assert.deepEqual(seen.at(-1), 'target:domain:example.com:443');
+
+    // 3) 用户名/密码认证。
+    requireAuth = true;
+    const withAuth = normalizeConfig({
+        enabled: true, mode: 'socks5', host: '127.0.0.1', port, username: 'aurora', password: 'p@ss'
+    });
+    const third = await openTunnel('example.com', 80, '93.184.216.34', withAuth);
+    assert.match(await readOnce(third), /socks-ok/);
+    third.destroy();
+    assert.ok(seen.includes('auth:aurora:p@ss'));
 });

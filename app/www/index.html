@@ -1681,6 +1681,37 @@
     align-items: center;
     gap: 8px;
   }
+  /* 网络出口（上游代理）表单 */
+  select.settings-input {
+    padding: 0 8px;
+    cursor: pointer;
+  }
+  .settings-input[type="number"] {
+    flex: 0 0 110px;
+    max-width: 110px;
+  }
+  textarea.settings-input {
+    flex: 1;
+    height: auto;
+    min-height: 58px;
+    padding: 8px 11px;
+    line-height: 1.5;
+    resize: vertical;
+    font-family: inherit;
+    font-size: 13px;
+  }
+  #outboundProxyPanel[hidden] {
+    display: none;
+  }
+  #outboundProxyPanel {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 10px;
+  }
+  .settings-row + .settings-row {
+    margin-top: 10px;
+  }
   .https-desc,
   .https-note,
   .lock-desc {
@@ -2395,6 +2426,38 @@
           <div class="https-note" id="privateNetworkProxyStatus">仅在可信网络启用；如对公网开放，请先设置访问密码。</div>
         </div>
 
+        <div class="settings-group" id="menuOutboundProxy">
+          <div class="settings-group-head">
+            <span class="settings-group-title">网络出口（上游代理）</span>
+            <button type="button" class="btn" id="outboundProxyToggle" role="switch" aria-checked="false">已关闭</button>
+          </div>
+          <div class="https-note" id="outboundProxyNote">关闭时直接连接。开启后 Scramjet、基础代理与服务端流式通道都会经过该代理，局域网与例外目标仍走直连。</div>
+          <div id="outboundProxyPanel" hidden>
+            <div class="https-row">
+              <select id="outboundProxyMode" class="settings-input" aria-label="代理类型">
+                <option value="http">HTTP 代理</option>
+                <option value="socks5">SOCKS5（本地解析）</option>
+                <option value="socks5h">SOCKS5（远程解析）</option>
+              </select>
+            </div>
+            <div class="https-row">
+              <input id="outboundProxyHost" class="settings-input" type="text" placeholder="代理地址，如 192.168.1.2" autocomplete="off" spellcheck="false">
+              <input id="outboundProxyPort" class="settings-input" type="number" min="1" max="65535" placeholder="端口" aria-label="代理端口">
+            </div>
+            <div class="https-row">
+              <input id="outboundProxyUser" class="settings-input" type="text" placeholder="用户名（可选）" autocomplete="off" spellcheck="false">
+              <input id="outboundProxyPass" class="settings-input" type="password" placeholder="密码（可选，留空则沿用已保存）" autocomplete="new-password" spellcheck="false">
+            </div>
+            <textarea id="outboundProxyBypass" class="settings-input" rows="2" placeholder="例外（不走代理），每行一条，如 *.local / 192.168.0.0/16" spellcheck="false"></textarea>
+            <div class="https-row">
+              <button type="button" class="btn" id="outboundProxyTestBtn">测试连接</button>
+              <button type="button" class="btn btn-primary" id="outboundProxySaveBtn">保存</button>
+            </div>
+            <div class="https-note" id="outboundProxyStatus">未测试</div>
+            <div class="https-note">提示：使用上游代理后，代理侧需要支持 CONNECT；UDP 类流量（WebRTC）将被禁用。</div>
+          </div>
+        </div>
+
         <div class="settings-group" id="menuHttps">
           <div class="settings-group-head">
             <span class="settings-group-title">HTTPS 与满血内核 (Scramjet)</span>
@@ -2585,6 +2648,13 @@ const state = {
   engineMode: 'lite',
   privateNetworkProxy: false,
   privateNetworkProxyLocked: false,
+  outboundProxy: {
+    enabled: false, mode: 'http', host: '', port: 0,
+    username: '', hasPassword: false, bypass: [],
+    targetForm: 'ip', onFailure: 'fail'
+  },
+  outboundProxyLocked: false,
+  outboundProxyFormFilled: false,
   ui: { showBookmarksBar: true, sidebarOpen: false, sidebarPanel: 'history' },
   sj: { ready: false, controller: null, bootPromise: null, attempt: 0, keepaliveTimer: null },
   startup: { authenticated: false, issues: {}, promise: null },
@@ -4767,6 +4837,185 @@ function updatePrivateNetworkProxyControl() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 网络出口（上游代理）
+// 三条出站通道共用同一份服务端配置，这里只负责编辑与自检。
+// ---------------------------------------------------------------------------
+function normalizeOutboundProxyState(data) {
+  const src = data && typeof data === 'object' ? data : {};
+  state.outboundProxy = {
+    enabled: src.enabled === true,
+    mode: ['http', 'socks5', 'socks5h'].includes(src.mode) ? src.mode : 'http',
+    host: typeof src.host === 'string' ? src.host : '',
+    port: Number.isInteger(src.port) ? src.port : 0,
+    username: typeof src.username === 'string' ? src.username : '',
+    hasPassword: src.hasPassword === true,
+    bypass: Array.isArray(src.bypass) ? src.bypass.slice() : [],
+    targetForm: src.targetForm === 'hostname' ? 'hostname' : 'ip',
+    onFailure: src.onFailure === 'direct' ? 'direct' : 'fail'
+  };
+}
+
+function setOutboundProxyStatus(text, ok) {
+  const el = document.getElementById('outboundProxyStatus');
+  if (!el) return;
+  el.textContent = text || '';
+  el.style.color = ok === true ? 'var(--success)' : ok === false ? 'var(--danger)' : '';
+}
+
+function collectOutboundProxyForm() {
+  const value = (id) => {
+    const el = document.getElementById(id);
+    return el && typeof el.value === 'string' ? el.value : '';
+  };
+  const portText = value('outboundProxyPort').trim();
+  const parsedPort = Number.parseInt(portText, 10);
+  const proxy = {
+    enabled: true,
+    mode: value('outboundProxyMode') || 'http',
+    host: value('outboundProxyHost').trim(),
+    port: Number.isInteger(parsedPort) ? parsedPort : 0,
+    username: value('outboundProxyUser').trim(),
+    bypass: value('outboundProxyBypass')
+      .split(/[\n,]/)
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+  };
+  // 密码框留空表示沿用已保存的密码，避免把掩码值回写。
+  const password = value('outboundProxyPass');
+  if (password) proxy.password = password;
+  return proxy;
+}
+
+function fillOutboundProxyForm(cfg) {
+  const set = (id, next) => {
+    const el = document.getElementById(id);
+    if (el) el.value = next;
+  };
+  set('outboundProxyMode', cfg.mode);
+  set('outboundProxyHost', cfg.host);
+  set('outboundProxyPort', cfg.port ? String(cfg.port) : '');
+  set('outboundProxyUser', cfg.username);
+  set('outboundProxyPass', '');
+  set('outboundProxyBypass', (cfg.bypass || []).join('\n'));
+}
+
+function updateOutboundProxyControls() {
+  const cfg = state.outboundProxy;
+  const toggle = document.getElementById('outboundProxyToggle');
+  const panel = document.getElementById('outboundProxyPanel');
+  const note = document.getElementById('outboundProxyNote');
+  if (toggle) {
+    toggle.textContent = cfg.enabled ? '已开启' : '已关闭';
+    toggle.setAttribute('aria-checked', String(Boolean(cfg.enabled)));
+    toggle.disabled = Boolean(state.outboundProxyLocked);
+  }
+  if (panel) panel.hidden = !cfg.enabled;
+  if (note) {
+    if (state.outboundProxyLocked) {
+      note.textContent = '此选项由服务端环境变量 OUTBOUND_PROXY 固定，无法在界面修改。';
+    } else if (cfg.enabled) {
+      note.textContent = `已开启：${cfg.mode.toUpperCase()} ${cfg.host}:${cfg.port}。局域网与例外目标仍走直连。`;
+    } else {
+      note.textContent = '关闭时直接连接。开启后 Scramjet、基础代理与服务端流式通道都会经过该代理，局域网与例外目标仍走直连。';
+    }
+  }
+  if (!state.outboundProxyFormFilled) {
+    fillOutboundProxyForm(cfg);
+    state.outboundProxyFormFilled = true;
+  }
+  const pass = document.getElementById('outboundProxyPass');
+  if (pass) {
+    pass.placeholder = cfg.hasPassword ? '密码已保存，留空则沿用' : '密码（可选）';
+  }
+}
+
+async function persistOutboundProxy(nextEnabled) {
+  const payload = collectOutboundProxyForm();
+  payload.enabled = typeof nextEnabled === 'boolean' ? nextEnabled : state.outboundProxy.enabled;
+  const saveBtn = document.getElementById('outboundProxySaveBtn');
+  const testBtn = document.getElementById('outboundProxyTestBtn');
+  if (saveBtn) saveBtn.disabled = true;
+  if (testBtn) testBtn.disabled = true;
+  try {
+    const resp = await fetch('/api/settings', {
+      method: 'PUT',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ outboundProxy: payload })
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      setOutboundProxyStatus((data && data.error) || '保存失败，请检查填写内容。', false);
+      return false;
+    }
+    normalizeOutboundProxyState(data.outboundProxy);
+    state.outboundProxyFormFilled = false;
+    updateOutboundProxyControls();
+    setOutboundProxyStatus(
+      state.outboundProxy.enabled
+        ? '已保存并立即生效，正在使用新的网络出口。'
+        : '已关闭上游代理，恢复直连。',
+      true
+    );
+    return true;
+  } catch (err) {
+    setOutboundProxyStatus('保存失败：' + (err && err.message ? err.message : '网络错误'), false);
+    return false;
+  } finally {
+    if (saveBtn) saveBtn.disabled = Boolean(state.outboundProxyLocked);
+    if (testBtn) testBtn.disabled = Boolean(state.outboundProxyLocked);
+  }
+}
+
+async function toggleOutboundProxy() {
+  if (state.outboundProxyLocked) return;
+  const next = !state.outboundProxy.enabled;
+  if (next) {
+    const form = collectOutboundProxyForm();
+    if (!form.host) {
+      state.outboundProxyFormFilled = true;
+      updateOutboundProxyControls();
+      document.getElementById('outboundProxyPanel').hidden = false;
+      setOutboundProxyStatus('请先填写代理地址。', false);
+      return;
+    }
+    if (!form.port) {
+      state.outboundProxyFormFilled = true;
+      updateOutboundProxyControls();
+      document.getElementById('outboundProxyPanel').hidden = false;
+      setOutboundProxyStatus('端口无效，应为 1-65535。', false);
+      return;
+    }
+  }
+  await persistOutboundProxy(next);
+}
+
+async function testOutboundProxy() {
+  const testBtn = document.getElementById('outboundProxyTestBtn');
+  const saveBtn = document.getElementById('outboundProxySaveBtn');
+  if (testBtn) testBtn.disabled = true;
+  if (saveBtn) saveBtn.disabled = true;
+  setOutboundProxyStatus('正在测试…', null);
+  try {
+    const resp = await fetch('/api/proxy-test', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ outboundProxy: collectOutboundProxyForm() })
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      setOutboundProxyStatus((data && data.error) || `测试失败（HTTP ${resp.status}）`, false);
+      return;
+    }
+    setOutboundProxyStatus(data.message || (data.ok ? '连通' : '测试失败'), data.ok === true);
+  } catch (err) {
+    setOutboundProxyStatus('测试失败：' + (err && err.message ? err.message : '网络错误'), false);
+  } finally {
+    if (testBtn) testBtn.disabled = Boolean(state.outboundProxyLocked);
+    if (saveBtn) saveBtn.disabled = Boolean(state.outboundProxyLocked);
+  }
+}
+
 async function togglePrivateNetworkProxy() {
   if (state.privateNetworkProxyLocked) return;
   const button = document.getElementById('privateNetworkProxyToggle');
@@ -4828,6 +5077,9 @@ document.getElementById('settingsOkBtn').onclick = closeSettingsModal;
 document.getElementById('saveAuthPassBtn').onclick = saveAuthPass;
 document.getElementById('saveCertNamesBtn').onclick = saveCertNames;
 document.getElementById('privateNetworkProxyToggle').onclick = togglePrivateNetworkProxy;
+document.getElementById('outboundProxyToggle').onclick = toggleOutboundProxy;
+document.getElementById('outboundProxySaveBtn').onclick = () => persistOutboundProxy(true);
+document.getElementById('outboundProxyTestBtn').onclick = testOutboundProxy;
 document.getElementById('tabSleepMinutesSelect').addEventListener('change', (e) => setTabSleepMinutes(e.target.value));
 document.getElementById('settingsDiagBtn').onclick = () => {
   closeSettingsModal();
@@ -5385,7 +5637,8 @@ function buildDiagnosticReport(items) {
     ctx: '安全上下文',
     sw: 'Service Worker',
     tls: 'HTTPS 入口',
-    ws: 'Wisp WebSocket'
+    ws: 'Wisp WebSocket',
+    proxy: '上游代理'
   };
   const lines = ['Aurora-Browser 连接诊断'];
   for (const [key, label] of Object.entries(labels)) {
@@ -5443,7 +5696,8 @@ async function runDiagnostics() {
     { key: 'ctx', name: '1. 安全上下文 (HTTPS / localhost)', ok: null, detail: '检测中…' },
     { key: 'sw', name: '2. Service Worker 控制权', ok: null, detail: '检测中…' },
     { key: 'tls', name: '3. HTTPS / 证书连通性', ok: null, detail: '检测中…' },
-    { key: 'ws', name: '4. Wisp WebSocket 通道', ok: null, detail: '检测中…' }
+    { key: 'ws', name: '4. Wisp WebSocket 通道', ok: null, detail: '检测中…' },
+    { key: 'proxy', name: '5. 上游代理', ok: null, detail: '检测中…' }
   ];
   latestDiagnostics = items;
 
@@ -5521,8 +5775,36 @@ async function runDiagnostics() {
     }
   });
   render();
+
+  // 5. 上游代理：未启用时视为通过（直连），启用时真跑一次隧道探测。
+  if (!state.outboundProxy || !state.outboundProxy.enabled) {
+    items[4].ok = true;
+    items[4].detail = '未启用（所有请求直连）';
+  } else {
+    const label = `${state.outboundProxy.mode.toUpperCase()} ${state.outboundProxy.host}:${state.outboundProxy.port}`;
+    try {
+      const resp = await fetch('/api/proxy-test', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({})
+      });
+      const data = await resp.json().catch(() => ({}));
+      items[4].ok = resp.ok && data && data.ok === true;
+      items[4].detail = (data && data.message) ? `${label} — ${data.message}` : `${label} — 测试失败`;
+    } catch (err) {
+      items[4].ok = false;
+      items[4].detail = `${label} — 测试请求失败：${err && err.message ? err.message : '未知错误'}`;
+    }
+  }
+  render();
+
   if (hint) {
-    hint.textContent = items.every((i) => i.ok) ? '全部检测通过，Scramjet 可满血运行' : '存在异常项，请按提示排查';
+    const allOk = items.every((i) => i.ok);
+    if (!allOk && state.outboundProxy && state.outboundProxy.enabled && items[4] && items[4].ok === false) {
+      hint.textContent = '上游代理异常：请检查「设置 → 网络出口」，或临时关闭后重试';
+    } else {
+      hint.textContent = allOk ? '全部检测通过，Scramjet 可满血运行' : '存在异常项，请按提示排查';
+    }
   }
 }
 
@@ -5688,7 +5970,10 @@ async function loadStartupStatus() {
   state.engineMode = status.engine || 'lite';
   state.privateNetworkProxy = status.privateNetworkProxy === true;
   state.privateNetworkProxyLocked = status.privateNetworkProxyLocked === true;
+  if (status.outboundProxy) normalizeOutboundProxyState(status.outboundProxy);
+  state.outboundProxyLocked = status.outboundProxyLocked === true;
   updatePrivateNetworkProxyControl();
+  updateOutboundProxyControls();
   if (status.https) {
     state.https = {
       enabled: !!status.https.enabled,
@@ -5721,10 +6006,13 @@ async function loadStartupSettings() {
   state.settings = { ...state.settings, ...settings };
   if (typeof settings.allowPrivateNetworkProxy === 'boolean') state.privateNetworkProxy = settings.allowPrivateNetworkProxy;
   if (typeof settings.privateNetworkProxyLocked === 'boolean') state.privateNetworkProxyLocked = settings.privateNetworkProxyLocked;
+  if (settings.outboundProxy) normalizeOutboundProxyState(settings.outboundProxy);
+  if (typeof settings.outboundProxyLocked === 'boolean') state.outboundProxyLocked = settings.outboundProxyLocked;
   if (typeof settings.showBookmarksBar === 'boolean') state.ui.showBookmarksBar = settings.showBookmarksBar;
   const sleepSelect = document.getElementById('tabSleepMinutesSelect');
   if (sleepSelect) sleepSelect.value = String(Number(state.settings.autoSleepMinutes) || 0);
   updatePrivateNetworkProxyControl();
+  updateOutboundProxyControls();
   applyTheme(state.settings.theme || 'system');
   renderBookmarkBar();
   refreshNewTabPages();

@@ -174,6 +174,9 @@ function harness(options = {}) {
     'loadBookmarks', 'refreshHistoryCache', 'ensureAuthenticated', 'refreshNewTabPages',
     'clearTabSleepTimer', 'tabHasActiveMedia', 'sleepTab', 'wakeTab', 'toggleTabSleep', 'scheduleBackgroundTabSleep',
     'refreshBackgroundTabSleepTimers', 'updatePrivateNetworkProxyControl', 'togglePrivateNetworkProxy', 'setTabSleepMinutes',
+    'normalizeOutboundProxyState', 'setOutboundProxyStatus', 'collectOutboundProxyForm',
+    'fillOutboundProxyForm', 'updateOutboundProxyControls', 'persistOutboundProxy',
+    'toggleOutboundProxy', 'testOutboundProxy',
     'loadStartupStatus', 'loadStartupSettings', 'init', 'onFrameNavigationMessage',
     'buildDiagnosticReport', 'copyDiagnosticText', 'copyDiagnostics'];
   for (const name of names) vm.runInContext(applicationFunction(name), context, { filename: `index.html:${name}` });

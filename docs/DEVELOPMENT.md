@@ -42,6 +42,7 @@ http://localhost:18920
 | `DATA_DIR` | 数据目录；直接运行源码时默认是项目根目录下的 `data/`，FPK 生命周期会传入 fnOS 应用数据位置 |
 | `AUTH_TOKEN` | 环境变量访问口令，优先于界面中保存的密码 |
 | `ALLOW_PRIVATE_NETWORK_PROXY` | 可选覆盖 Aurora 设置中的内网访问开关；设为 `1` 强制开启、设为 `0` 强制关闭并锁定界面，未设置时使用已保存设置 |
+| `OUTBOUND_PROXY` | 可选覆盖 Aurora 设置中的「网络出口（上游代理）」；支持 `http://user:pass@host:port`、`socks5://host:port` 或裸 `host:port`。设置后界面开关被锁定，未设置时使用已保存设置 |
 | `TLS_CERT_PATH` / `TLS_KEY_PATH` | 自定义入口证书链与私钥路径 |
 | `NODE_EXTRA_CA_CERTS` | Node 进程启动时额外信任的 CA 文件，不能代替客户端入口证书信任 |
 

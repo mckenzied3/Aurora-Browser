@@ -169,8 +169,23 @@ function createTransportFetchHandler({
     timeoutMs = 25000,
     dnsTimeoutMs = 5000,
     allowPrivateNetworkProxy = false,
-    resolveTarget = resolveTargetAddresses
+    resolveTarget = resolveTargetAddresses,
+    getAgent = null
 } = {}) {
+    const pickAgent = (protocol) => {
+        if (typeof getAgent !== 'function') return undefined;
+        try {
+            return getAgent(protocol === 'https:' ? 'https' : 'http') || undefined;
+        } catch {
+            return undefined;
+        }
+    };
+    const describeUpstreamError = (err) => {
+        const code = err && err.code ? String(err.code) : '';
+        if (!code.startsWith('PROXY_') && code !== 'TARGET_TIMEOUT') return null;
+        const detail = err && err.detail ? `（${err.detail}）` : '';
+        return `上游代理访问失败：${err.message || code}${detail}。请检查「设置 → 网络出口」中的代理地址。`;
+    };
     return async function handleTransportFetch(req, res) {
         if (req.method !== 'POST') {
             return sendJsonError(res, 405, 'Method Not Allowed', 'METHOD_NOT_ALLOWED');
@@ -260,6 +275,12 @@ function createTransportFetchHandler({
                 method,
                 headers: upstreamHeaders,
                 lookup: targetResolution.lookup,
+                // 交给自定义 agent 的目标 IP：与 lookup 用的是同一批已校验地址，
+                // 使「上游代理」模式下 DNS pinning 语义保持一致。
+                auroraTargetIp: targetResolution.addresses && targetResolution.addresses[0]
+                    ? targetResolution.addresses[0].address
+                    : undefined,
+                agent: pickAgent(parsed.protocol),
                 maxHeaderSize: MAX_UPSTREAM_HEADER_SIZE
             };
             if (isHttps) {
@@ -313,13 +334,18 @@ function createTransportFetchHandler({
             upstreamReq.on('error', (err) => {
                 clearTimeout(headerTimer);
                 const timedOut = err && (err.code === 'UPSTREAM_TIMEOUT' || err.code === 'ETIMEDOUT');
+                const upstreamFailure = describeUpstreamError(err);
                 if (!res.headersSent) {
-                    sendJsonError(
-                        res,
-                        timedOut ? 504 : 502,
-                        timedOut ? '上游服务响应超时' : `上游连接失败: ${err.message || 'unknown'}`,
-                        timedOut ? 'UPSTREAM_TIMEOUT' : 'UPSTREAM_ERROR'
-                    );
+                    if (upstreamFailure) {
+                        sendJsonError(res, 502, upstreamFailure, err.code || 'PROXY_ERROR');
+                    } else {
+                        sendJsonError(
+                            res,
+                            timedOut ? 504 : 502,
+                            timedOut ? '上游服务响应超时' : `上游连接失败: ${err.message || 'unknown'}`,
+                            timedOut ? 'UPSTREAM_TIMEOUT' : 'UPSTREAM_ERROR'
+                        );
+                    }
                 } else if (!res.writableEnded) {
                     res.destroy();
                 }
