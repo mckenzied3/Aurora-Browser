@@ -351,6 +351,22 @@
               "size": 44062183
             }
           }
+        },
+        "1.0.34": {
+          "changelog": "极光浏览器 Aurora v1.0.34\n\n- chore(release): 版本号对齐到 1.0.34 (f0e58f3)\n- chore: update fnpack.json for v1.0.6 [skip ci] (1f5d013)",
+          "updated_at": "2026-12-02T08:30:00+00:00",
+          "packages": {
+            "arm": {
+              "download_url": "https://github.com/mckenzied3/Aurora-Browser/releases/download/v1.0.34/fn-browser-arm64.fpk",
+              "sha256": "444519e5e1abc1ab8cbc679e7dda8be0b8a03beb8f1596cb409513e9900bd0f2",
+              "size": 44017595
+            },
+            "x86": {
+              "download_url": "https://github.com/mckenzied3/Aurora-Browser/releases/download/v1.0.34/fn-browser-x86_64.fpk",
+              "sha256": "1851d51d09110dc2b84bcdfa4365c94e68fa2550794be1e6fa49f1a51eda05e3",
+              "size": 44057732
+            }
+          }
         }
       }
     }
