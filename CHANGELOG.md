@@ -2,6 +2,21 @@
 
 ## [未发布]
 
+### 启动与加载性能（1.0.41）
+
+实测定位到卡顿的三个来源，全部修掉：
+
+- **静态资源从未压缩**：外壳 `index.html` 207 KB、`scramjet.js` 227 KB、`epoxy/index.mjs` **1.7 MB**，首次访问要传约 2.2 MB。新增 brotli / gzip 协商压缩（带 mtime 缓存，只压一次），同一组资源降到 **813 KB（-63%）**：
+  | 资源 | 原始 | br |
+  |---|---|---|
+  | index.html | 207 KB | 45.6 KB |
+  | scramjet.js | 227 KB | 84.4 KB |
+  | epoxy/index.mjs | 1.7 MB | 684 KB |
+- **内核加载是四个串行 `await`**：`scramjet.js` → `controller.api.js` → `scramjet-utils.js` → `epoxy`，等于把 4 个网络往返叠起来。改为 `Promise.all` 并行，彼此无依赖。
+- **Epoxy 模块 4 秒超时必然失败**：1.7 MB 的模块在慢链路上要 5–11 秒，导致首次 boot 抛「Epoxy 模块超时」再整体重试，用户感知到的就是"打开要等很久"。超时放宽到 20 秒，配合并行与压缩后不再触发。
+
+本机实测 Scramjet 就绪：**9 s → 1.03 s**。
+
 ### 移除 Cloudflare 挑战拦截（1.0.40）
 
 - **撤销上一版的挑战拦截**：把 `cf-mitigated: challenge` 直接替换成说明页是错的 —— 该响应头只表示"这是一次挑战"，不代表挑战会失败。IP 干净时 Managed Challenge 常在 1~2 秒内自动通过并 reload，拦截等于主动把本来能过的站点挡死。这是用「检测」冒充「判定」。

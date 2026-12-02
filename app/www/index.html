@@ -3084,8 +3084,8 @@ async function bootScramjet() {
   if (state.sj.bootPromise) return state.sj.bootPromise;
   const attempt = ++state.sj.attempt;
   let pendingController = null;
-  const wait = async (promise, name) => {
-    const result = await withTimeout(promise, 4000, name + '超时');
+  const wait = async (promise, name, timeoutMs = 4000) => {
+    const result = await withTimeout(promise, timeoutMs, name + '超时');
     if (state.sj.attempt !== attempt) throw new Error('内核启动已取消');
     return result;
   };
@@ -3129,11 +3129,18 @@ async function bootScramjet() {
     const serviceworker = navigator.serviceWorker.controller || registration.active;
     if (!serviceworker) throw new Error('Service Worker 未能激活');
 
-    await wait(loadScriptTag('/scramjet/scramjet.js'), 'Scramjet 脚本');
-    await wait(loadScriptTag('/controller/controller.api.js'), 'Controller 脚本');
-    await wait(loadScriptTag('/utils/scramjet-utils.js'), '内核工具脚本');
-
-    const { default: EpoxyTransport } = await wait(loadEpoxyModule(), 'Epoxy 模块');
+    // 四个资源并行下载。原来是串行 await，等于把 4 个网络往返叠起来：
+    // 在慢链路上光是等待就占掉大半启动时间。它们彼此没有依赖关系，
+    // 并行后只需要一个往返窗口。
+    const [epoxyModule] = await Promise.all([
+        // epoxy 的 index.mjs 有 1.7 MB（br 压缩后约 600 KB），
+        // 4 秒在家庭宽带上行或跨运营商链路上必然超时，给到 20 秒。
+        wait(loadEpoxyModule(), 'Epoxy 模块', 20000),
+        wait(loadScriptTag('/scramjet/scramjet.js'), 'Scramjet 脚本', 20000),
+        wait(loadScriptTag('/controller/controller.api.js'), 'Controller 脚本', 20000),
+        wait(loadScriptTag('/utils/scramjet-utils.js'), '内核工具脚本', 20000)
+    ]);
+    const EpoxyTransport = epoxyModule.default;
     const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const transport = new EpoxyTransport({ wisp: withToken(`${scheme}//${location.host}/wisp/`) });
     // 兜底：

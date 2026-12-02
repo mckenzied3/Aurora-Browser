@@ -4,6 +4,7 @@ const http = require('http');
 const net = require('net');
 const https = require('https');
 const path = require('path');
+const zlib = require('zlib');
 const { URL } = require('url');
 
 const { readJson, writeJson } = require('./storage');
@@ -300,6 +301,76 @@ const MIME_TYPES = {
     '.woff2': 'font/woff2'
 };
 
+// ---------------------------------------------------------------------------
+// 静态资源 gzip
+//
+// 外壳 index.html 207 KB、scramjet.js 227 KB，未压缩时每次加载要传约 450 KB，
+// 在家庭宽带上行或跨运营商的链路上就是好几秒 —— 这是"卡顿"的主要来源。
+// 压缩后分别降到 49 KB / 90 KB，且保留 mtime 缓存，避免重复压缩占 CPU。
+// ---------------------------------------------------------------------------
+const COMPRESSIBLE_EXT = /\.(?:js|mjs|css|html|json|svg|map)$/i;
+const encodedCache = new Map();
+const ENCODED_CACHE_LIMIT = 96;
+
+// 优先 brotli：epoxy 的 index.mjs 有 1.7 MB，br 比 gzip 再省约 20%，
+// 直接决定 Scramjet 能否在超时窗口内启动完成。
+function pickEncoding(req) {
+    const accept = String(req.headers['accept-encoding'] || '').toLowerCase();
+    if (/\bbr\b/.test(accept)) return 'br';
+    if (/\bgzip\b/.test(accept)) return 'gzip';
+    return null;
+}
+
+function compressFor(encoding, raw) {
+    if (encoding === 'br') {
+        return zlib.brotliCompressSync(raw, {
+            params: {
+                [zlib.constants.BROTLI_PARAM_QUALITY]: 5,
+                [zlib.constants.BROTLI_PARAM_SIZE_HINT]: raw.length
+            }
+        });
+    }
+    return zlib.gzipSync(raw, { level: 6 });
+}
+
+function sendFileCompressed(req, res, filePath, headers) {
+    const encoding = pickEncoding(req);
+    if (!encoding || !COMPRESSIBLE_EXT.test(filePath)) return false;
+    try {
+        const stats = fs.statSync(filePath);
+        if (!stats.isFile()) return false;
+        const key = `${filePath}|${encoding}`;
+        const cached = encodedCache.get(key);
+        if (cached && cached.mtimeMs === stats.mtimeMs) {
+            res.writeHead(200, {
+                ...headers,
+                'Content-Encoding': encoding,
+                'Content-Length': cached.buf.length,
+                Vary: 'Accept-Encoding'
+            });
+            res.end(cached.buf);
+            return true;
+        }
+        const raw = fs.readFileSync(filePath);
+        const buf = compressFor(encoding, raw);
+        if (encodedCache.size >= ENCODED_CACHE_LIMIT) {
+            const oldest = encodedCache.keys().next().value;
+            if (oldest !== undefined) encodedCache.delete(oldest);
+        }
+        encodedCache.set(key, { mtimeMs: stats.mtimeMs, buf });
+        res.writeHead(200, {
+            ...headers,
+            'Content-Encoding': encoding,
+            'Content-Length': buf.length,
+            Vary: 'Accept-Encoding'
+        });
+        res.end(buf);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 const CROSS_ORIGIN_ISOLATION_HEADERS = {
     'Cross-Origin-Opener-Policy': 'same-origin',
     'Cross-Origin-Embedder-Policy': 'credentialless'
@@ -322,6 +393,7 @@ function serveFileFromDir(req, res, baseDir, relPath, extraHeaders = {}) {
             'Cache-Control': 'public, max-age=3600',
             ...extraHeaders
         };
+        if (sendFileCompressed(req, res, filePath, headers)) return true;
         res.writeHead(200, headers);
         fs.createReadStream(filePath).pipe(res);
         return true;
@@ -639,6 +711,7 @@ function serveStatic(req, res, pathname) {
         if (relPath.replace(/\\/g, '/') === '/index.html') {
             Object.assign(headers, CROSS_ORIGIN_ISOLATION_HEADERS);
         }
+        if (sendFileCompressed(req, res, filePath, headers)) return;
         res.writeHead(200, headers);
         fs.createReadStream(filePath).pipe(res);
     });
