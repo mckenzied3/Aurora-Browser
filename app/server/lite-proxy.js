@@ -79,31 +79,6 @@ function rewriteHtmlForLiteProxy(html, baseUrl) {
 
 const LITE_SANDBOX = 'sandbox allow-scripts allow-forms allow-downloads';
 
-// 与 Service Worker 侧保持一致的说明页：Cloudflare 的托管挑战在代理架构下
-// 过不去（挑战页依赖 location.ancestorOrigins，该属性是 [LegacyUnforgeable]，
-// 脚本伪造不了），继续回显上游的挑战页只会得到白屏。
-function challengeNoticeHtml(targetUrl) {
-    const href = targetUrl ? String(targetUrl).replace(/["<>]/g, '') : '';
-    return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>该站点需要人机验证</title>
-<style>
-html,body{margin:0;height:100%;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif}
-body{display:flex;align-items:center;justify-content:center;background:#f5f6f8;color:#1f2329;padding:24px;box-sizing:border-box}
-.card{max-width:520px;background:#fff;border-radius:16px;padding:28px 26px;box-shadow:0 8px 32px rgba(15,23,42,.10);line-height:1.65}
-h1{font-size:17px;margin:0 0 12px;font-weight:600}p{margin:0 0 10px;font-size:14px;color:#4b5563}
-code{background:#f1f3f5;border-radius:4px;padding:1px 5px;font-size:12.5px}
-.why{margin:16px 0;padding:12px 14px;background:#f7f8fa;border-left:3px solid #c9cdd4;border-radius:6px;font-size:13px;color:#5c6370}
-a.btn{display:inline-block;margin-top:6px;padding:9px 18px;border-radius:9px;background:#165DFF;color:#fff;text-decoration:none;font-size:14px}
-.url{word-break:break-all;font-size:12px;color:#8a919c;margin-top:14px}
-</style></head><body><div class="card">
-<h1>该站点启用了 Cloudflare 人机验证</h1>
-<p>代理模式无法通过这类验证，所以页面会一直停留在检查状态。</p>
-<div class="why">原因：挑战页面会读取 <code>location.ancestorOrigins</code> 确认自己的嵌入位置。这个属性是浏览器写死的只读属性（<code>[LegacyUnforgeable]</code>），脚本无法伪造，它读到的会是你 NAS 的域名 —— 于是验证永远不通过。</div>
-<p>需要访问该站点时，请用设备上的系统浏览器直接打开。</p>
-${href ? `<a class="btn" href="${href}" target="_blank" rel="noopener noreferrer">在系统浏览器中打开</a>` : ''}
-<div class="url">${href}</div>
-</div></body></html>`;
-}
 
 function createLiteProxy({ tokenParam, timeoutMs = 20000, dnsTimeoutMs = 5000, maxHtmlBytes = 8 * 1024 * 1024, allowPrivateNetworkProxy = false, resolveTarget = resolveTargetAddresses, getAgent = null }) {
     // 上游代理启用时返回对应协议的 Agent；未启用时返回 undefined，
@@ -244,20 +219,6 @@ function createLiteProxy({ tokenParam, timeoutMs = 20000, dnsTimeoutMs = 5000, m
                     'refresh', 'report-to', 'nel', 'access-control-allow-credentials']) {
                     delete resHeaders[name];
                 }
-                // Cloudflare 托管挑战：直接换成说明页，别把挑战页回显成白屏。
-                if (/challenge/i.test(String(proxyRes.headers['cf-mitigated'] || ''))) {
-                    settled = true;
-                    proxyRes.destroy();
-                    const html = challengeNoticeHtml(parsed.toString());
-                    res.writeHead(200, {
-                        'Content-Type': 'text/html; charset=utf-8',
-                        'Cache-Control': 'no-store',
-                        'Referrer-Policy': 'no-referrer',
-                        'Content-Security-Policy': LITE_SANDBOX
-                    });
-                    return res.end(html);
-                }
-
                 resHeaders['content-security-policy'] = LITE_SANDBOX;
                 resHeaders['referrer-policy'] = 'no-referrer';
                 resHeaders['cache-control'] = 'no-store';

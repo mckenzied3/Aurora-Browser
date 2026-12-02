@@ -76,64 +76,6 @@ function sanitizeProxyResponse(response, destination) {
     });
 }
 
-// ---------------------------------------------------------------------------
-// Cloudflare 挑战识别
-//
-// 代理架构下 Turnstile 一定过不去：挑战页需要确认自己的嵌入上下文，
-// 而 ancestorOrigins 是浏览器 [LegacyUnforgeable] 属性，JS 层伪造不了，
-// 它读到的永远是 NAS 的域名。Managed Challenge（cf-mitigated）同理。
-//
-// 与其让用户对着转圈猜，不如直接说明原因。
-// ---------------------------------------------------------------------------
-const CHALLENGE_URL_RE = /challenges\.cloudflare\.com|cdn-cgi\/challenge-platform/i;
-
-function decodeProxiedTarget(rawUrl) {
-    try {
-        const url = new URL(rawUrl, self.location.origin);
-        const match = /^\/~\/[^/]+\/[^/]+\/[^/]+\/(.+)$/.exec(url.pathname);
-        if (!match) return null;
-        const decoded = decodeURIComponent(match[1]);
-        return /^https?:\/\//i.test(decoded) ? decoded : null;
-    } catch {
-        return null;
-    }
-}
-
-function isChallengeRequest(rawUrl) {
-    const target = decodeProxiedTarget(rawUrl);
-    return Boolean(target && CHALLENGE_URL_RE.test(target));
-}
-
-function challengeNoticeHtml(targetUrl) {
-    const href = targetUrl ? String(targetUrl).replace(/"/g, '&quot;') : '';
-    return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>该站点需要人机验证</title>
-<style>
-  html,body{margin:0;height:100%;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,"PingFang SC","Microsoft YaHei",sans-serif}
-  body{display:flex;align-items:center;justify-content:center;background:#f5f6f8;color:#1f2329;padding:24px;box-sizing:border-box}
-  .card{max-width:520px;background:#fff;border-radius:16px;padding:28px 26px;box-shadow:0 8px 32px rgba(15,23,42,.10);line-height:1.65}
-  h1{font-size:17px;margin:0 0 12px;font-weight:600}
-  p{margin:0 0 10px;font-size:14px;color:#4b5563}
-  code{background:#f1f3f5;border-radius:4px;padding:1px 5px;font-size:12.5px}
-  .why{margin:16px 0;padding:12px 14px;background:#f7f8fa;border-left:3px solid #c9cdd4;border-radius:6px;font-size:13px;color:#5c6370}
-  a.btn{display:inline-block;margin-top:6px;padding:9px 18px;border-radius:9px;background:#165DFF;color:#fff;text-decoration:none;font-size:14px}
-  a.btn:active{opacity:.85}
-  .url{word-break:break-all;font-size:12px;color:#8a919c;margin-top:14px}
-</style></head><body><div class="card">
-  <h1>该站点启用了 Cloudflare 人机验证</h1>
-  <p>代理模式无法通过这类验证，所以页面会一直停留在检查状态。</p>
-  <div class="why">
-    原因：Cloudflare 的挑战页面会读取 <code>location.ancestorOrigins</code> 来确认自己的嵌入位置。
-    这个属性是浏览器写死的只读属性（<code>[LegacyUnforgeable]</code>），任何脚本都无法伪造，
-    它读到的会是你 NAS 的域名，而不是目标站点 —— 于是验证永远不通过。
-  </div>
-  <p>需要访问该站点时，请用设备上的系统浏览器直接打开。</p>
-  ${href ? `<a class="btn" href="${href}" target="_blank" rel="noopener noreferrer">在系统浏览器中打开</a>` : ''}
-  <div class="url">${href || ''}</div>
-</div></body></html>`;
-}
-
 async function routeProxyRequest(event) {
     const req = event.request;
     const method = (req.method || 'GET').toUpperCase();
@@ -192,34 +134,11 @@ async function routeProxyRequest(event) {
             }
         });
 
-    // 挑战页请求：通知外壳页给出说明，不再让用户对着转圈等。
-    if (isChallengeRequest(req.url)) {
-        try {
-            const clients = await self.clients.matchAll({ includeUncontrolled: true });
-            for (const client of clients) {
-                client.postMessage({ type: 'aurora-cf-challenge', url: decodeProxiedTarget(req.url) });
-            }
-        } catch { /* 通知失败不影响主流程 */ }
-    }
-
-    // Managed Challenge：Cloudflare 在响应头里明确标注，直接换成说明页。
-    const headers = routedResponse && routedResponse.headers;
-    const mitigated = headers && typeof headers.get === 'function' ? headers.get('cf-mitigated') : null;
-    if (mitigated && /challenge/i.test(mitigated)
-        && (req.destination === 'document' || req.destination === 'iframe')) {
-        // 外壳页带 COEP: credentialless，任何子框架的响应也必须带上匹配的
-        // COEP/CORP，否则浏览器会直接拒绝加载 —— 表现就是白屏、连提示都看不到。
-        return new Response(challengeNoticeHtml(decodeProxiedTarget(req.url)), {
-            status: 200,
-            headers: {
-                'Content-Type': 'text/html; charset=utf-8',
-                'Cache-Control': 'no-store',
-                'Cross-Origin-Embedder-Policy': 'credentialless',
-                'Cross-Origin-Resource-Policy': 'same-origin'
-            }
-        });
-    }
-
+    // 注意：这里刻意【不】拦截 cf-mitigated: challenge。
+    // 该响应头只表示"这是一次挑战"，不代表挑战会失败 —— IP 干净时
+    // Managed Challenge 常在 1~2 秒内自动通过并 reload，替换内容等于
+    // 把本来能过的站点挡死。挑战页原样放行，外壳页只在长时间无响应时
+    // 给出非阻断式提示。
     return sanitizeProxyResponse(routedResponse, req.destination);
 }
 
