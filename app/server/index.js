@@ -22,13 +22,29 @@ const {
 const { isTrustedBrowserRequest, safeCookieValue } = require('./request-security');
 
 const APP_VERSION = (() => {
+    // 环境变量优先（便于运维覆盖）。
+    const fromEnv = process.env.APP_VERSION;
+    if (fromEnv && String(fromEnv).trim()) return String(fromEnv).trim();
+    // 其次读 app/server/package.json：release 流程会用 stamp_version 把真实
+    // 版本写进去，且它一定和代码在一起，不依赖 FPK 内部的目录层级。
     try {
-        const manifest = fs.readFileSync(path.resolve(__dirname, '../../manifest'), 'utf8');
-        const line = manifest.split(/\r?\n/).find((l) => /^version\s*=/.test(l));
-        return line ? line.split('=')[1].trim() : '1.0.19';
-    } catch {
-        return '1.0.19';
+        const pkg = require('./package.json');
+        if (pkg && pkg.version) return String(pkg.version);
+    } catch { /* 继续兜底 */ }
+    // 最后才去猜 manifest 的位置（历史上 FPK 布局变化过，不能只认一条路径）。
+    for (const candidate of [
+        path.resolve(__dirname, '../../manifest'),
+        path.resolve(__dirname, '../manifest'),
+        path.resolve(__dirname, 'manifest')
+    ]) {
+        try {
+            const manifest = fs.readFileSync(candidate, 'utf8');
+            const line = manifest.split(/\r?\n/).find((l) => /^version\s*=/.test(l));
+            const value = line ? line.split('=')[1].trim() : '';
+            if (value) return value;
+        } catch { /* 试下一个 */ }
     }
+    return '0.0.0';
 })();
 
 const ENV_AUTH_TOKEN = process.env.AUTH_TOKEN || '';
@@ -68,6 +84,13 @@ function applyOutboundProxy(nextConfig) {
         if (wispServerInstance.options.allow_udp_streams !== allowUdp) {
             wispServerInstance.options.allow_udp_streams = allowUdp;
             console.log(`[fn-browser] Wisp UDP 流: ${allowUdp ? '启用' : '已关闭（上游代理模式）'}`);
+        }
+        // 每条 Wisp 流在服务端占一个 TCP 连接。代理模式下链路更容易半开，
+        // 不设上限时会一路堆到文件描述符耗尽，表现就是"用一会儿整体卡死"。
+        if (!Number.isInteger(wispServerInstance.options.stream_limit_total)
+            || wispServerInstance.options.stream_limit_total <= 0) {
+            wispServerInstance.options.stream_limit_total = 512;
+            console.log('[fn-browser] Wisp 并发流上限: 512');
         }
     }
     if (previous.enabled !== nextConfig.enabled) {

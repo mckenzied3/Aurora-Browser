@@ -1707,6 +1707,46 @@
   .secure-input {
     -webkit-text-security: disc;
   }
+  /* Cloudflare 挑战提示条（由 Service Worker 的 postMessage 触发） */
+  .cf-notice {
+    position: fixed;
+    left: 50%;
+    bottom: 76px;
+    transform: translateX(-50%);
+    z-index: 9000;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    max-width: min(92vw, 560px);
+    padding: 10px 12px 10px 14px;
+    border-radius: 12px;
+    background: rgba(28, 32, 38, 0.92);
+    color: #f4f6f8;
+    font-size: 13px;
+    line-height: 1.45;
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.28);
+    backdrop-filter: blur(12px);
+  }
+  .cf-notice[hidden] { display: none; }
+  .cf-notice span { flex: 1; min-width: 0; }
+  .cf-notice a {
+    color: #7fb4ff;
+    text-decoration: none;
+    white-space: nowrap;
+    font-weight: 500;
+  }
+  .cf-notice button {
+    flex: 0 0 auto;
+    width: 22px;
+    height: 22px;
+    border: 0;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.14);
+    color: #f4f6f8;
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+  }
   #outboundProxyPanel[hidden] {
     display: none;
   }
@@ -2502,6 +2542,8 @@
       </div>
     </div>
   </div>
+
+  <div id="cfNotice" class="cf-notice" role="status" hidden></div>
 
   <!-- 访问密码解锁弹窗 -->
   <div class="modal-mask modal-mask-lock" id="authLockModal">
@@ -4862,6 +4904,50 @@ function updatePrivateNetworkProxyControl() {
 // ---------------------------------------------------------------------------
 // Chrome/Edge/Safari 支持 -webkit-text-security，用 text + 遮罩即可避开
 // 密码管理器；Firefox 等不支持的内核回退成真正的 type=password。
+// Service Worker 在遇到 Cloudflare 挑战时通过 postMessage 告知外壳页。
+// 挑战页本身是跨域 iframe，外壳页看不到它的内容，只能靠这条消息。
+function installChallengeNoticeListener() {
+  if (!('serviceWorker' in navigator) || !navigator.serviceWorker) return;
+  if (typeof navigator.serviceWorker.addEventListener !== 'function') return;
+  navigator.serviceWorker.addEventListener('message', (event) => {
+    const data = event && event.data;
+    if (!data || data.type !== 'aurora-cf-challenge') return;
+    showChallengeNotice(data.url);
+  });
+}
+
+let challengeNoticeTimer = null;
+
+function showChallengeNotice(targetUrl) {
+  const el = document.getElementById('cfNotice');
+  if (!el) return;
+  el.textContent = '';
+
+  const text = document.createElement('span');
+  text.textContent = '该站点使用 Cloudflare 人机验证，代理模式过不去（浏览器禁止伪造嵌入来源）。';
+  el.appendChild(text);
+
+  if (targetUrl && /^https?:\/\//i.test(targetUrl)) {
+    const link = document.createElement('a');
+    link.href = targetUrl;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = '用系统浏览器打开';
+    el.appendChild(link);
+  }
+
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.setAttribute('aria-label', '关闭提示');
+  close.textContent = '×';
+  close.onclick = () => { el.hidden = true; };
+  el.appendChild(close);
+
+  el.hidden = false;
+  clearTimeout(challengeNoticeTimer);
+  challengeNoticeTimer = setTimeout(() => { el.hidden = true; }, 20000);
+}
+
 function applySecureFieldFallback() {
   let supported = false;
   try {
@@ -6062,6 +6148,7 @@ function init() {
   if (state.startup.promise) return state.startup.promise;
   state.startup.promise = (async () => {
     applySecureFieldFallback();
+    installChallengeNoticeListener();
     applyTheme(state.settings.theme || 'system');
     if (!await ensureAuthenticated()) return;
     state.startup.authenticated = true;

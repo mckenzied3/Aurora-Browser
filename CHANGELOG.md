@@ -2,6 +2,16 @@
 
 ## [未发布]
 
+### 稳定性修复（1.0.36）
+
+- **修复经上游代理使用一段时间后整体卡死**，三个独立成因一起处理：
+  1. Wisp 路径原本复用了给 `http.Agent` 设计的「pause → 延迟 resume」交接方式。`removeListener('data')` 会让 Readable 在 nextTick 里 pause，而消费方在 microtask 里才注册监听，此时 `flowing` 已是 `false`，`on('data')` 不会自动 resume，socket 永久停在 paused 上，`recv()` 再也拿不到数据。现区分两条消费路径：Wisp 直接把握手残留字节投递进自己的队列，完全不碰流动状态；只有 Agent 托管路径才走 pause + 延迟 resume。
+  2. 经代理的 CONNECT 隧道容易出现半开连接（对端消失但本端收不到 FIN），`recv()` 会无限等待。新增 180 秒空闲超时，超时主动断开，让 Wisp 正常收尾。
+  3. 每条 Wisp 流在服务端占一个 TCP 连接且原本无上限，代理链路下更容易堆积到文件描述符耗尽。新增 512 条并发流上限。
+- **`http`/`https` Agent 连接池加固**：空闲连接 45 秒关闭，`maxSockets` 降到 32、`maxFreeSockets` 降到 4，避免 keep-alive 复用已失效的隧道导致请求挂起。
+- **修复状态接口返回错误版本号**：`APP_VERSION` 原先只从 FPK 内一个固定相对路径读 `manifest`，读不到就退回硬编码的 `1.0.19`。现改为环境变量 → `app/server/package.json` → 多路径 manifest 依次兜底。
+- **新增 Cloudflare 挑战识别与提示**：响应头带 `cf-mitigated: challenge` 时，直接把页面替换为说明卡片并给出「用系统浏览器打开」入口；命中 `challenges.cloudflare.com`、`cdn-cgi/challenge-platform` 时通过 `postMessage` 通知外壳页显示提示条。背景是 Turnstile 依赖 `location.ancestorOrigins` 判断嵌入位置，而该属性是浏览器 `[LegacyUnforgeable]` 只读属性，代理架构下无法伪造（已实测确认），因此改为如实告知而非让用户对着转圈等。
+
 ### 上游代理兼容性修复（1.0.35）
 
 - **修复开启上游代理后访问 HTTPS 站点报 `tls handshake eof`**：`CONNECT` 默认改为携带**域名**（策略 v2），不再默认携带本地解析出的 IP。旧策略下代理只能看到 IP，无法按域名规则分流，被墙或被规则拒绝的 IP 会在隧道建立之后才由对端掐断，浏览器侧表现正是 TLS 握手期 EOF。旧配置在读取时自动迁移，无需手动改。

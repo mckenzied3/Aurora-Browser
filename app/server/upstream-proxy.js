@@ -242,21 +242,35 @@ function authorityOf(host) {
     return net.isIP(text) === 6 ? `[${text}]` : text;
 }
 
-function resumeAfterHandshake(socket) {
-    // 握手期间 socket 处于 flowing 状态。若在这里直接把 leftover
-    // unshift 回去，Readable 会立刻 emit，而此刻唯一的数据监听器
-    // 刚刚被移除、消费方还没接管，字节会被静默丢弃
-    // （表现为隧道建立成功但页面永远收不到第一个响应）。
-    // 因此先 pause 保住缓冲，等消费方注册监听后再用 setImmediate 恢复；
-    // setImmediate 晚于 await 的微任务，能保证监听器已就位。
+/**
+ * 握手结束后把已读到的字节交给消费方。
+ *
+ * 背景：握手期间 socket 处于 flowing 状态。直接 unshift 回 socket，
+ * Readable 会立刻 emit，而此刻唯一的 data 监听器刚被移除、消费方还没接管，
+ * 字节会被静默丢弃（表现为隧道建立成功但页面永远收不到第一个响应）。
+ *
+ * 另外，removeListener 会让 Readable 在 nextTick 里 pause，而消费方在
+ * microtask 里才注册监听；此时 flowing 已是 false，`on('data')` 不会自动
+ * resume，socket 就一直停在 paused 上 —— 这正是"用一会儿之后彻底卡死"的根因。
+ *
+ * 因此对 Wisp 这种自带取数据队列的消费方，直接把 leftover 交给它，
+ * 完全不碰 socket 的流动状态；只有 http(s).Agent 这种托管式消费方
+ * 才走"pause + 延迟 resume"。
+ */
+function deliverLeftover(socket, leftover, onLeftover) {
+    if (typeof onLeftover === 'function') {
+        if (leftover && leftover.length > 0) onLeftover(leftover);
+        return;
+    }
     if (socket.destroyed) return;
     socket.pause();
+    if (leftover && leftover.length > 0) socket.unshift(leftover);
     setImmediate(() => {
         if (!socket.destroyed) socket.resume();
     });
 }
 
-function openHttpTunnel(authorityHost, port, cfg) {
+function openHttpTunnel(authorityHost, port, cfg, onLeftover) {
     return new Promise((resolve, reject) => {
         const socket = net.connect({ host: cfg.host, port: cfg.port });
         let settled = false;
@@ -332,7 +346,7 @@ function openHttpTunnel(authorityHost, port, cfg) {
                 }
                 settled = true;
                 socket.setTimeout(0);
-                resumeAfterHandshake(socket);
+                deliverLeftover(socket, leftover, onLeftover);
                 resolve(socket);
             };
             socket.on('data', onData);
@@ -355,7 +369,7 @@ function ipv6Bytes(address) {
     return bytes;
 }
 
-function openSocks5Tunnel(targetHost, port, cfg) {
+function openSocks5Tunnel(targetHost, port, cfg, onLeftover) {
     return new Promise((resolve, reject) => {
         const socket = net.connect({ host: cfg.host, port: cfg.port });
         let settled = false;
@@ -468,10 +482,9 @@ function openSocks5Tunnel(targetHost, port, cfg) {
 
                 socket.removeListener('data', onData);
                 const leftover = buffered.subarray(headerLength);
-                if (leftover.length > 0) socket.unshift(leftover);
                 settled = true;
                 socket.setTimeout(0);
-                resumeAfterHandshake(socket);
+                deliverLeftover(socket, leftover, onLeftover);
                 resolve(socket);
             }
         };
@@ -501,7 +514,7 @@ function connectAuthority(host, targetIp, cfg) {
  * @param {string|null} verifiedIp 调用方已经校验过的目标 IP（DNS pinning）
  * @param {object} cfg       normalizeConfig 的结果
  */
-async function openTunnel(hostname, port, verifiedIp, cfg) {
+async function openTunnel(hostname, port, verifiedIp, cfg, onLeftover) {
     const host = String(hostname == null ? '' : hostname).replace(/^\[|\]$/g, '');
     const targetIp = verifiedIp || host;
     const numericPort = Number.parseInt(port, 10);
@@ -514,9 +527,9 @@ async function openTunnel(hostname, port, verifiedIp, cfg) {
 
     try {
         if (cfg.mode === 'http') {
-            return await openHttpTunnel(authority, numericPort, cfg);
+            return await openHttpTunnel(authority, numericPort, cfg, onLeftover);
         }
-        return await openSocks5Tunnel(cfg.mode === 'socks5h' ? host : authority, numericPort, cfg);
+        return await openSocks5Tunnel(cfg.mode === 'socks5h' ? host : authority, numericPort, cfg, onLeftover);
     } catch (err) {
         if (cfg.onFailure === 'direct') {
             return connectDirect(targetIp, numericPort, cfg.connectTimeoutMs);
@@ -530,7 +543,15 @@ async function openTunnel(hostname, port, verifiedIp, cfg) {
 // ---------------------------------------------------------------------------
 class ProxiedHttpAgent extends http.Agent {
     constructor(cfg) {
-        super({ keepAlive: true, maxSockets: 64, maxFreeSockets: 16 });
+        super({
+            keepAlive: true,
+            keepAliveMsecs: 15000,
+            maxSockets: 32,
+            maxFreeSockets: 4,
+            // 空闲连接 45s 后关闭：经代理的 CONNECT 隧道一旦半死，
+            // keepAlive 复用会让请求一直挂着（表现为用一会儿就整体卡住）。
+            timeout: 45000
+        });
         this.proxyConfig = cfg;
     }
 
@@ -545,7 +566,15 @@ class ProxiedHttpAgent extends http.Agent {
 
 class ProxiedHttpsAgent extends https.Agent {
     constructor(cfg) {
-        super({ keepAlive: true, maxSockets: 64, maxFreeSockets: 16 });
+        super({
+            keepAlive: true,
+            keepAliveMsecs: 15000,
+            maxSockets: 32,
+            maxFreeSockets: 4,
+            // 空闲连接 45s 后关闭：经代理的 CONNECT 隧道一旦半死，
+            // keepAlive 复用会让请求一直挂着（表现为用一会儿就整体卡住）。
+            timeout: 45000
+        });
         this.proxyConfig = cfg;
     }
 
@@ -633,10 +662,30 @@ function makeProxiedSocketClass(getConfig) {
         async connect(ipOverride = null) {
             // 每次建连都读当前配置，因此设置保存后无需重启、无需重载内核。
             const cfg = typeof getConfig === 'function' ? getConfig() : getConfig;
-            const socket = await openTunnel(this.hostname, this.port, ipOverride, cfg);
+
+            // 握手期间已读到的字节直接进本流队列，完全不依赖 socket 的
+            // paused/flowing 状态。走 Agent 那条路才会用到 pause + 延迟 resume，
+            // 这里如果用同一套，会与 Wisp 自己的 pause()/resume() 抢状态，
+            // 一旦 socket 停在 paused 上，recv() 就永远等不到数据 —— 页面直接卡死。
+            const socket = await openTunnel(this.hostname, this.port, ipOverride, cfg, (bytes) => {
+                this.data_queue.put(bytes);
+            });
             this.socket = socket;
             this.connected = true;
+            this.paused = false;
             try { socket.setNoDelay(true); } catch { /* 某些包装 socket 不支持 */ }
+
+            // 经上游代理时链路多了一跳，容易出现半开连接：对端已经消失，
+            // 本端却收不到 FIN，recv() 会一直等下去，整条 Wisp 流和页面一起卡住。
+            // 空闲超过阈值就主动断开，让 recv() 返回 null，由 Wisp 正常收尾。
+            const idleMs = Number(cfg && cfg.idleTimeoutMs) || 180000;
+            try {
+                socket.setTimeout(idleMs, () => {
+                    this.data_queue.close();
+                    try { socket.destroy(); } catch { /* 忽略 */ }
+                    this.socket = null;
+                });
+            } catch { /* 忽略 */ }
 
             socket.on('data', (chunk) => {
                 this.data_queue.put(chunk);
@@ -667,9 +716,11 @@ function makeProxiedSocketClass(getConfig) {
 
         close() {
             if (this.socket) {
+                try { this.socket.setTimeout(0); } catch { /* 忽略 */ }
                 try { this.socket.end(); this.socket.destroy(); } catch { /* 忽略 */ }
                 this.socket = null;
             }
+            this.paused = false;
             this.data_queue.close();
         }
 
