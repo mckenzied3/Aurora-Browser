@@ -571,7 +571,8 @@ test('home renders before independent startup data and failed data can be retrie
 test('script loading is bounded, cleans failed nodes and caches only successful loads', async () => {
   const h = harness({ autoLoadScripts: false });
   const first = h.context.loadScriptTag('/stalled.js');
-  h.fire(4000);
+  // 单脚本上限已提到 20s：并行加载时大模块会抢占带宽，小脚本需要更长的容忍窗口
+  h.fire(20000);
   await assert.rejects(first, /脚本加载超时/);
   assert.equal(h.scripts[0].removed, true);
   const second = h.context.loadScriptTag('/stalled.js');
@@ -630,7 +631,8 @@ test('total boot deadline invalidates late work before another attempt publishes
   h.context.loadEpoxyModule = () => lateModule.promise;
   const first = h.context.bootScramjet();
   await flush();
-  h.fire(12000);
+  // 总超时（45s）必须大于单资源超时（20s），否则并行下载还没完成就被整体砍掉
+  h.fire(45000);
   assert.equal(await first, false);
   assert.equal(h.state.sj.bootPromise, null);
   h.context.loadEpoxyModule = async () => ({ default: class EpoxyTransport {} });
