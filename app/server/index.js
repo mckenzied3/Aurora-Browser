@@ -390,7 +390,8 @@ function serveFileFromDir(req, res, baseDir, relPath, extraHeaders = {}) {
         const ext = path.extname(filePath).toLowerCase();
         const headers = {
             'Content-Type': SJ_MIME_TYPES[ext] || MIME_TYPES[ext] || 'application/octet-stream',
-            'Cache-Control': 'public, max-age=3600',
+            // immutable 让浏览器在有效期内跳过 revalidate，省掉一次 304 往返。
+            'Cache-Control': 'public, max-age=3600, immutable',
             ...extraHeaders
         };
         if (sendFileCompressed(req, res, filePath, headers)) return true;

@@ -2,6 +2,18 @@
 
 ## [未发布]
 
+### 首次访问与缓存优化（1.0.44）
+
+- **修复首次打开回退轻量内核**：首次安装/升级后 Service Worker 常已 `activated` 但尚未接管当前页面（`controller` 为 `null`）。仅等 `controllerchange` 在慢链路上会超时并回退 lite —— 用户感知就是"第一次打开很卡"。现检测到未接管时主动重载一次页面让 SW 生效，用 `sessionStorage` 防止死循环。
+- **导航时等待内核的时间从 4.5 秒放宽到 25 秒**：公网访问时内核首次要下载约 813 KB（br），4.5 秒必然不够，会直接判失败并回退。
+- **静态资源加 `immutable`**：浏览器在 `max-age` 内跳过 revalidate，省掉每个资源一次 304 往返。
+
+限速实测（1.5 Mbps / 200 ms RTT）：
+| 场景 | 就绪耗时 | 传输量 |
+|---|---|---|
+| 首次（SW 冷启动） | 9.3 s | 813 KB |
+| 再次访问（缓存命中） | **1.27 s** | **59 KB** |
+
 ### 修复内核脚本执行乱序（1.0.43）
 
 - **修复 `globalThis.$scramjet is undefined` 导致 Scramjet 永远起不来**：动态插入的 `<script>` 默认 `async = true`，执行顺序取决于下载完成顺序而非插入顺序。并行加载时 `controller.api.js`、`scramjet-utils.js` 会跑在 `scramjet.js` 前面，解构 `globalThis.$scramjet` 直接抛 `TypeError: Cannot destructure property 'CookieJar' of ... as it is undefined`，`$scramjetController` 因此未定义，内核启动失败并回退轻量内核。

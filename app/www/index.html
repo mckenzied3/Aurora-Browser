@@ -3138,6 +3138,21 @@ async function bootScramjet() {
     const serviceworker = navigator.serviceWorker.controller || registration.active;
     if (!serviceworker) throw new Error('Service Worker 未能激活');
 
+    // 首次安装/升级后，SW 往往已经 activated 但还没接管当前页面
+    // （controller 为 null）。仅靠 controllerchange 等待不够，慢链路上会一直
+    // 等到超时并回退轻量内核 —— 用户看到的就是"第一次打开很卡"。
+    // 这里主动重载一次让 SW 接管；用 sessionStorage 防止死循环。
+    if (!navigator.serviceWorker.controller) {
+        let alreadyRetried = false;
+        try { alreadyRetried = sessionStorage.getItem('aurora-sw-bootstrap') === '1'; } catch { /* 忽略 */ }
+        if (!alreadyRetried && typeof location.reload === 'function') {
+            try { sessionStorage.setItem('aurora-sw-bootstrap', '1'); } catch { /* 忽略 */ }
+            location.reload();
+            throw new Error('首次加载内核，正在重新载入页面');
+        }
+        throw new Error('Service Worker 未能接管页面');
+    }
+
     // 四个资源并行下载。原来是串行 await，等于把 4 个网络往返叠起来：
     // 在慢链路上光是等待就占掉大半启动时间。它们彼此没有依赖关系，
     // 并行后只需要一个往返窗口。
@@ -3204,6 +3219,7 @@ async function bootScramjet() {
     await wait(pendingController.wait(), 'Controller 就绪');
     state.sj.controller = pendingController;
     state.sj.ready = true;
+    try { sessionStorage.removeItem('aurora-sw-bootstrap'); } catch { /* 忽略 */ }
 
     // 重试不会重复注册保活定时器。
     if (!state.sj.keepaliveTimer) {
@@ -3804,7 +3820,9 @@ async function navigateTab(id, rawInput, skipHistoryPush = false) {
 
   try {
     if (window.isSecureContext && state.engineMode === 'scramjet' && !state.sj.ready) {
-      await withTimeout(bootScramjet(), 4500, '内核仍在启动').catch(() => {});
+      // 公网访问时内核首次启动要下载约 813 KB（br），4.5 秒必然不够，
+      // 会直接回退轻量内核。放宽到 25 秒，期间界面显示加载状态。
+      await withTimeout(bootScramjet(), 25000, '内核仍在启动').catch(() => {});
     }
     if (!isCurrentNavigation(tab, pane, sequence)) return;
     if (canUseScramjet(targetUrl)) {
