@@ -2796,7 +2796,10 @@ function loadScriptTag(src) {
     script.onload = resolve;
     script.onerror = () => reject(new Error('脚本加载失败: ' + src));
     document.head.appendChild(script);
-  }), 4000, '脚本加载超时: ' + src).catch((err) => {
+    // 这个超时是单脚本的硬上限。并行加载时环氧模块（683 KB）会抢占带宽，
+    // 小脚本的实际下载时间被拉长，4 秒会把它们挤成超时并移除节点，
+    // 结果是 $scramjetController 未定义、整个内核启动失败。
+  }), 20000, '脚本加载超时: ' + src).catch((err) => {
     script.remove();
     scriptLoads.delete(src);
     throw err;
@@ -3208,7 +3211,9 @@ async function bootScramjet() {
     updateEngineBadge();
     console.log('[fn-browser] Scramjet 内核已就绪');
     return true;
-  })(), 12000, 'Scramjet 启动超时').catch((err) => {
+  // 外层总超时必须大于单个资源的超时，否则并行下载还没完成就被整体砍掉。
+  // 首次加载需要传 ~813 KB（br），慢链路上 15 秒以上是正常范围。
+  })(), 45000, 'Scramjet 启动超时').catch((err) => {
     if (state.sj.attempt === attempt) {
       state.sj.attempt += 1;
       state.sj.ready = false;
