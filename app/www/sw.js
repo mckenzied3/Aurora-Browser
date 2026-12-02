@@ -201,9 +201,16 @@ async function routeProxyRequest(event) {
     const mitigated = headers && typeof headers.get === 'function' ? headers.get('cf-mitigated') : null;
     if (mitigated && /challenge/i.test(mitigated)
         && (req.destination === 'document' || req.destination === 'iframe')) {
+        // 外壳页带 COEP: credentialless，任何子框架的响应也必须带上匹配的
+        // COEP/CORP，否则浏览器会直接拒绝加载 —— 表现就是白屏、连提示都看不到。
         return new Response(challengeNoticeHtml(decodeProxiedTarget(req.url)), {
             status: 200,
-            headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }
+            headers: {
+                'Content-Type': 'text/html; charset=utf-8',
+                'Cache-Control': 'no-store',
+                'Cross-Origin-Embedder-Policy': 'credentialless',
+                'Cross-Origin-Resource-Policy': 'same-origin'
+            }
         });
     }
 
