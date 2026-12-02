@@ -415,6 +415,22 @@
               "size": 44069349
             }
           }
+        },
+        "1.0.38": {
+          "changelog": "极光浏览器 Aurora v1.0.38\n\n- fix: 剥离响应中的 content-encoding，避免浏览器对已解压内容二次解压 (360d124)\n- chore: update fnpack.json for v1.0.37 [skip ci] (fe90633)",
+          "updated_at": "2026-12-02T09:26:23+00:00",
+          "packages": {
+            "arm": {
+              "download_url": "https://github.com/mckenzied3/Aurora-Browser/releases/download/v1.0.38/fn-browser-arm64.fpk",
+              "sha256": "3227b9b1dd5b9c731e0de8325acc15d55be0a8b4ca9e894196918e4c0df1b9de",
+              "size": 44028411
+            },
+            "x86": {
+              "download_url": "https://github.com/mckenzied3/Aurora-Browser/releases/download/v1.0.38/fn-browser-x86_64.fpk",
+              "sha256": "80dd891865d709c99a1325dd69c9e0c2685d5c501b4e35a969214c44daa19105",
+              "size": 44069440
+            }
+          }
         }
       }
     }
