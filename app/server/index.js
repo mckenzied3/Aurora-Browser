@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
+const net = require('net');
 const https = require('https');
 const path = require('path');
 const { URL } = require('url');
@@ -64,6 +65,7 @@ let activeAuthToken = ENV_AUTH_TOKEN;
 // ---------------------------------------------------------------------------
 let outboundProxy = normalizeProxyConfig({});
 let outboundProxyAgents = null;
+let originalWispDnsMethod = undefined;
 
 function currentProxyConfig() {
     return outboundProxy;
@@ -91,6 +93,21 @@ function applyOutboundProxy(nextConfig) {
             || wispServerInstance.options.stream_limit_total <= 0) {
             wispServerInstance.options.stream_limit_total = 512;
             console.log('[fn-browser] Wisp 并发流上限: 512');
+        }
+        // 代理模式下域名交给代理出口解析。本机 DNS 可能是 clash 的 fake-ip
+        // （198.18.x.x）或被污染，Wisp 的 is_ip_blocked 会把它们当成内网/保留
+        // 地址直接拒掉，表现就是"站点打不开"。这里给一个公网占位地址让校验
+        // 通过 —— 真正的连接用的是域名，这个壳地址不会被发出去。
+        if (nextConfig.enabled) {
+            if (!originalWispDnsMethod) originalWispDnsMethod = wispServerInstance.options.dns_method;
+            wispServerInstance.options.dns_method = async (hostname) => {
+                const host = String(hostname || '');
+                if (net.isIP(host) !== 0) return host;          // 字面量 IP 保持原样，仍然受限
+                if (typeof originalWispDnsMethod === 'function') return originalWispDnsMethod(host);  // 自定义解析器优先
+                return '1.1.1.1';
+            };
+        } else if (originalWispDnsMethod !== undefined) {
+            wispServerInstance.options.dns_method = originalWispDnsMethod || 'lookup';
         }
     }
     if (previous.enabled !== nextConfig.enabled) {
@@ -207,16 +224,23 @@ const tlsManager = createTlsManager({
     readJson
 });
 
+// 启用上游代理时，域名由代理出口解析；本机 DNS 结果（fake-ip / 污染）
+// 不能用来做 IP 级拦截，否则正常站点会被误判为内网。
+const proxiedResolveTarget = (hostname, options) => resolveTargetAddresses(hostname, {
+    ...(options || {}),
+    trustProxyDns: outboundProxy.enabled
+});
+
 const handleLiteProxy = createLiteProxy({
     tokenParam: TOKEN_PARAM,
     allowPrivateNetworkProxy: () => allowPrivateNetworkProxy,
-    resolveTarget: resolveTargetAddresses,
+    resolveTarget: proxiedResolveTarget,
     getAgent: (protocol) => (outboundProxyAgents ? outboundProxyAgents[`${protocol}:`] : undefined)
 });
 
 const handleTransportFetch = createTransportFetchHandler({
     allowPrivateNetworkProxy: () => allowPrivateNetworkProxy,
-    resolveTarget: resolveTargetAddresses,
+    resolveTarget: proxiedResolveTarget,
     getAgent: (protocol) => (outboundProxyAgents ? outboundProxyAgents[`${protocol}:`] : undefined)
 });
 

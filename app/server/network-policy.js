@@ -45,6 +45,14 @@ function ipv6Words(address) {
     return words.length === 8 && words.every((part) => Number.isInteger(part) && part >= 0 && part <= 0xffff) ? words : null;
 }
 
+// clash / mihomo 的 fake-ip 默认段（198.18.0.0/15）。这类地址不是真实目标，
+// 只表示"本地 DNS 由代理接管"，必须交给上游代理处理，不能当成内网拦掉。
+function isFakeIpAddress(address) {
+    const value = ipv4ToNumber(String(address || '').replace(/^\[|\]$/g, ''));
+    if (value === null) return false;
+    return inIpv4Range(value, '198.18.0.0', 15);
+}
+
 function isNonPublicAddress(address) {
     const value = String(address || '').split('%')[0].replace(/^\[|\]$/g, '');
     const family = net.isIP(value);
@@ -83,7 +91,7 @@ function pinnedLookup(addresses) {
     };
 }
 
-async function resolveTargetAddresses(hostname, { allowPrivateNetworkProxy = false, lookup = dns.lookup } = {}) {
+async function resolveTargetAddresses(hostname, { allowPrivateNetworkProxy = false, lookup = dns.lookup, trustProxyDns = false } = {}) {
     const host = String(hostname || '').replace(/^\[|\]$/g, '');
     const literalFamily = net.isIP(host);
     let addresses;
@@ -102,7 +110,14 @@ async function resolveTargetAddresses(hostname, { allowPrivateNetworkProxy = fal
         error.code = 'TARGET_DNS_FAILED';
         throw error;
     }
-    if (!allowPrivateNetworkProxy && addresses.some((entry) => isNonPublicAddress(entry.address))) {
+    // 启用上游代理时，域名由代理出口解析，本地结果（fake-ip / 被污染）
+    // 不代表真实去向，因此只对「字面量 IP」做私网拦截。
+    // 启用上游代理且解析结果落在 fake-ip 段时，说明本地 DNS 被代理接管，
+    // 这些地址不代表真实去向，跳过 IP 级拦截；其余情况保持原样。
+    const fakeOnly = trustProxyDns && literalFamily === 0
+        && addresses.every((entry) => isFakeIpAddress(entry.address));
+    const checkIpLevel = !allowPrivateNetworkProxy && !fakeOnly;
+    if (checkIpLevel && addresses.some((entry) => isNonPublicAddress(entry.address))) {
         const error = new Error('局域网目标访问默认关闭');
         error.code = 'PRIVATE_NETWORK_DISABLED';
         throw error;
@@ -118,4 +133,4 @@ function configureWispPrivateNetwork(wispServer, enabled) {
     wispServer.options.allow_private_ips = Boolean(enabled);
 }
 
-module.exports = { configureWispPrivateNetwork, isNonPublicAddress, resolveTargetAddresses };
+module.exports = { configureWispPrivateNetwork, isNonPublicAddress, isFakeIpAddress, resolveTargetAddresses };

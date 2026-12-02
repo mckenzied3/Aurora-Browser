@@ -21,7 +21,7 @@ const tls = require('node:tls');
 const http = require('node:http');
 const https = require('node:https');
 
-const { isNonPublicAddress } = require('./network-policy');
+const { isNonPublicAddress, isFakeIpAddress } = require('./network-policy');
 
 const MODES = new Set(['http', 'socks5', 'socks5h']);
 const TARGET_FORMS = new Set(['ip', 'hostname']);
@@ -203,8 +203,16 @@ function shouldBypass(hostname, ip, cfg) {
     // 只有真正的 IP 字面量才做这段判断：域名要交给调用方先解析校验
     // （lite-proxy / transport-fetch 的 pinnedLookup、wisp 的 lookup_ip），
     // 这里拿到域名时无从判断，不能当成内网处理。
-    const candidate = ip || host;
-    if (net.isIP(candidate) !== 0 && isNonPublicAddress(candidate)) return true;
+    // 用户直接输入的 IP 字面量：保持严格的私网直连策略。
+    if (net.isIP(host) !== 0) {
+        if (isNonPublicAddress(host)) return true;
+        return matchesBypass(host, ip, cfg && cfg.bypass);
+    }
+    // 域名解析结果落在 fake-ip 段（clash 默认 198.18.0.0/15）：本地 DNS 已被
+    // 代理接管，这不是真实目标地址，必须交给代理，否则页面永远加载不出来。
+    if (ip && isFakeIpAddress(ip)) return false;
+    // 其余私网解析结果仍然直连，避免把内网域名推给代理。
+    if (ip && net.isIP(ip) !== 0 && isNonPublicAddress(ip)) return true;
     return matchesBypass(host, ip, cfg && cfg.bypass);
 }
 

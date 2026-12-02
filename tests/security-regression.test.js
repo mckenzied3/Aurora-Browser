@@ -654,22 +654,66 @@ test('upstream proxy opens a CONNECT tunnel, keeps private targets direct and fa
 
 test('lite proxy surfaces an upstream proxy failure instead of a generic error', async t => {
     const { normalizeConfig, createAgentSet, destroyAgentSet } = require('../app/server/upstream-proxy');
-    const deadPort = await freePort();
+    // 固定用 1 号端口：普通用户无法 bind，连接必然 ECONNREFUSED，
+    // 比 freePort() 更稳定（后者存在端口被复用的竞态）。
+    const deadPort = 1;
     const agents = createAgentSet(normalizeConfig({ enabled: true, mode: 'http', host: '127.0.0.1', port: deadPort }));
     t.after(() => destroyAgentSet(agents));
 
-    const { url } = await withProxy(t, (req, res) => res.end('should not be reached'), {
-        // 目标固定为一个"公网"地址，避免命中私有目标直连策略。
+    // 目标必须是「域名」而不是 127.0.0.1：回环地址是字面量 IP，新策略下会被
+    // 正确判为直连（用户直接输入内网地址时不走代理），那样就测不到代理失败路径。
+    const upstreamTarget = 'http://example.com/page';
+    const handler = createLiteProxy({
+        tokenParam: ['_', 'aurora', '_token'].join(''),
+        allowPrivateNetworkProxy: false,
         resolveTarget: async () => ({
             addresses: [{ address: '93.184.216.34', family: 4 }],
             lookup: (_hostname, _options, callback) => callback(null, '93.184.216.34', 4)
         }),
         getAgent: (protocol) => agents[`${protocol}:`]
     });
+    const front = http.createServer((req, res) => {
+        const parsed = new URL(req.url, 'http://localhost');
+        handler(req, res, parsed.pathname.slice(1), parsed.search);
+    });
+    const origin = await listen(front);
+    t.after(() => close(front));
 
-    const response = await request(url('/page'));
+    const response = await request(`${origin}/${Buffer.from(upstreamTarget).toString('base64url')}`);
     assert.equal(response.status, 502);
     assert.match(response.body, /上游代理/);
+});
+
+test('fake-ip resolving from a local DNS proxy is routed through the upstream proxy', async t => {
+    const { resolveTargetAddresses } = require('../app/server/network-policy');
+    const { shouldBypass, normalizeConfig } = require('../app/server/upstream-proxy');
+
+    // clash / mihomo 的 fake-ip：本地 DNS 对任何域名都回 198.18.0.0/15
+    const fakeLookup = async () => [{ address: '198.18.0.5', family: 4 }, { address: '198.18.0.6', family: 4 }];
+    const privateLookup = async () => [{ address: '192.168.1.10', family: 4 }];
+
+    // 代理关闭时保持严格拦截
+    await assert.rejects(
+        resolveTargetAddresses('www.youtube.com', { allowPrivateNetworkProxy: false, lookup: fakeLookup }),
+        (err) => err.code === 'PRIVATE_NETWORK_DISABLED'
+    );
+    // 代理开启时放行 fake-ip（本地结果不代表真实去向）
+    const routed = await resolveTargetAddresses('www.youtube.com', {
+        allowPrivateNetworkProxy: false, trustProxyDns: true, lookup: fakeLookup
+    });
+    assert.equal(routed.addresses.length, 2);
+    // 真实内网域名仍然拒绝，防止把内网推给代理
+    await assert.rejects(
+        resolveTargetAddresses('nas.local', {
+            allowPrivateNetworkProxy: false, trustProxyDns: true, lookup: privateLookup
+        }),
+        (err) => err.code === 'PRIVATE_NETWORK_DISABLED'
+    );
+
+    const cfg = normalizeConfig({ enabled: true, mode: 'http', host: '127.0.0.1', port: 7890 });
+    assert.equal(shouldBypass('www.youtube.com', '198.18.0.5', cfg), false);
+    assert.equal(shouldBypass('nas.local', '192.168.1.10', cfg), true);
+    assert.equal(shouldBypass('192.168.1.1', null, cfg), true);
 });
 
 test('upstream proxy fails fast when the proxy drops before acknowledging CONNECT', async t => {
