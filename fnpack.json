@@ -399,6 +399,22 @@
               "size": 44067508
             }
           }
+        },
+        "1.0.37": {
+          "changelog": "极光浏览器 Aurora v1.0.37\n\n- fix: 挑战提示页补齐 COEP/CORP，基础代理通道同样识别挑战 (390655a)\n- chore: update fnpack.json for v1.0.36 [skip ci] (07f73a3)",
+          "updated_at": "2026-12-02T09:10:00+00:00",
+          "packages": {
+            "arm": {
+              "download_url": "https://github.com/mckenzied3/Aurora-Browser/releases/download/v1.0.37/fn-browser-arm64.fpk",
+              "sha256": "6ba80c0da3c5948feb184012e0066f52ea26edb95ce0e8e5d2a81f5b5b65ed0e",
+              "size": 44031901
+            },
+            "x86": {
+              "download_url": "https://github.com/mckenzied3/Aurora-Browser/releases/download/v1.0.37/fn-browser-x86_64.fpk",
+              "sha256": "79f15191881421a34e6118ffb54fadcfb215ee80398408cc3f7d4dac28c9d197",
+              "size": 44069349
+            }
+          }
         }
       }
     }
