@@ -447,6 +447,22 @@
               "size": 44070782
             }
           }
+        },
+        "1.0.40": {
+          "changelog": "极光浏览器 Aurora v1.0.40\n\n- fix: 撤销 Cloudflare 挑战拦截，改为完全透传 (f186e0b)\n- chore: update fnpack.json for v1.0.39 [skip ci] (23f7996)",
+          "updated_at": "2026-12-02T09:40:38+00:00",
+          "packages": {
+            "arm": {
+              "download_url": "https://github.com/mckenzied3/Aurora-Browser/releases/download/v1.0.40/fn-browser-arm64.fpk",
+              "sha256": "a920fd3f9a600879c1a902b2e5da3fc2d2041c655aeb6fd790c2ece44ba5b98c",
+              "size": 44029103
+            },
+            "x86": {
+              "download_url": "https://github.com/mckenzied3/Aurora-Browser/releases/download/v1.0.40/fn-browser-x86_64.fpk",
+              "sha256": "72d36138069b0ae01b002d910486cd6741992b7522b3d7f714d103fb44ec42d2",
+              "size": 44067190
+            }
+          }
         }
       }
     }
