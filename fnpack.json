@@ -431,6 +431,22 @@
               "size": 44069440
             }
           }
+        },
+        "1.0.39": {
+          "changelog": "极光浏览器 Aurora v1.0.39\n\n- fix: 代理模式下不再用本地 DNS 结果判定内网，修复 fake-ip 导致站点打不开 (ecb4728)\n- chore: update fnpack.json for v1.0.38 [skip ci] (c8ad63c)",
+          "updated_at": "2026-12-02T09:35:01+00:00",
+          "packages": {
+            "arm": {
+              "download_url": "https://github.com/mckenzied3/Aurora-Browser/releases/download/v1.0.39/fn-browser-arm64.fpk",
+              "sha256": "64c3074b6cce6cb786b4b76067649896ed479f30e28f1306558c15c3dd4db4f6",
+              "size": 44033092
+            },
+            "x86": {
+              "download_url": "https://github.com/mckenzied3/Aurora-Browser/releases/download/v1.0.39/fn-browser-x86_64.fpk",
+              "sha256": "4a54ee2e93c8368b2802289883c65735924b47eca4cda53c570afac0cd0f4b71",
+              "size": 44070782
+            }
+          }
         }
       }
     }
