@@ -479,6 +479,22 @@
               "size": 44067795
             }
           }
+        },
+        "1.0.42": {
+          "changelog": "极光浏览器 Aurora v1.0.42\n\n- test: 对齐新的启动超时（单脚本 20s / 总 45s） (724923b)\n- fix: 修正启动超时链，慢链路不再回退轻量内核 (429ecc2)\n- chore: update fnpack.json for v1.0.41 [skip ci] (6faf84b)",
+          "updated_at": "2026-12-02T12:21:29+00:00",
+          "packages": {
+            "arm": {
+              "download_url": "https://github.com/mckenzied3/Aurora-Browser/releases/download/v1.0.42/fn-browser-arm64.fpk",
+              "sha256": "9521d4e589173805190075965f3844a38eae003ab8683ec5a9947ce40e0778e8",
+              "size": 44030280
+            },
+            "x86": {
+              "download_url": "https://github.com/mckenzied3/Aurora-Browser/releases/download/v1.0.42/fn-browser-x86_64.fpk",
+              "sha256": "a10d2e28ab7ab407f89070a445ad18b63006fbb1b8e395115b3dca29c7ae08ae",
+              "size": 44067731
+            }
+          }
         }
       }
     }
